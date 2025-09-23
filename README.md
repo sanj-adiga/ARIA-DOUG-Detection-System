@@ -12,25 +12,24 @@
 <br/>
 </div>
 
-**Project Title:**
+**Project Title: Autonomous Drone for Aerial Detection of Individuals in Distress**
 >
-> Build a software system that facilitate the management, measurement, and visualization of the outcomes-based assessment and continuous program improvement for the Canadian Engineering Universities.
+> To develop an autonomous drone system that can detect individuals in distress at large outdoor events by scanning open fields with a camera and triggering real-time visual and auditory alerts, enabling faster on-the-ground response and improving event safety.
+>
+>**Faculty Advisor:**  Dr. John McLeod, jmcleod7@uwo.ca <br/>
+>**Industry Sponsor:**  
 
-
-<br/>
-<br/>
 <div align="center">
   
-<h2 align="center"> <strong> Team Name here</strong> </h2>
-
-<img src="/env/CourseLogo.png" height="200">
+<h2 align="center"> <strong> The Red Hot Compile Peppers</strong> </h2>
+<img src="/env/TheRedHotCompilePeppersLogo.jpeg" height="200">
 
 | Name| Email|
-| :------- | :---: |
-|Name 1	|email1@uwo.ca|
-|Name 2	|email2@uwo.ca|
-|Name 3	|email3@uwo.ca|
-|Name 4	|email4@uwo.ca|
-|Name 5	|email5@uwo.ca|
+| :------- | :--- |
+|Sanjana Adiga	|sadiga@uwo.ca|
+|Adam Deir	|adeir@uwo.ca|
+|Talia Megidish	|wseguin@uwo.ca|
+|Will Seguin	|wseguin@uwo.ca|
 
 </div>
+
