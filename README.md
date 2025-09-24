@@ -28,7 +28,7 @@
 | :------- | :--- |
 |Sanjana Adiga	|sadiga@uwo.ca|
 |Adam Deir	|adeir@uwo.ca|
-|Talia Megidish	|wseguin@uwo.ca|
+|Talia Megidish	|tmegidis@uwo.ca|
 |Will Seguin	|wseguin@uwo.ca|
 
 </div>
