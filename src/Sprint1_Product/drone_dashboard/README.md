@@ -1,6 +1,6 @@
 # Drone Dashboard
 
-A React-based dashboard for monitoring and controlling drones via a Raspberry Pi server.
+A Vite-based dashboard for monitoring and controlling drones via a Raspberry Pi server.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ python server.py
 
 The Python server will handle drone communication and serve data to the dashboard.
 
-### 2. React Dashboard Setup
+### 2. Vite Dashboard Setup
 
 On your development machine, in the main project directory:
 
@@ -35,14 +35,14 @@ npm install
 npm run dev
 ```
 
-The React dashboard will be available at the URL shown in the terminal `http:localhost:8080`.
+The Vite dashboard will be available at the URL shown in the terminal `http:localhost:8080`.
 
 ## Project Structure
 
 - `python_server/` - Raspberry Pi server scripts
   - `create_ap.py` - Access point setup
   - `server.py` - Main server application
-- `src/` - React application source code
+- `src/` - Vite application source code
   - `components/drone/` - Drone-specific UI components
   - `pages/` - Application pages
 
@@ -50,6 +50,6 @@ The React dashboard will be available at the URL shown in the terminal `http:loc
 
 1. Ensure the Raspberry Pi server is running and accessible
 2. Connect to the Raspberry Pi wifi named "Pi-Drone" on a seperate computer
-3. Start the React development server
+3. Start the Vite development server
 4. Open the dashboard in your browser
 5. Monitor drone status, GPS data, and camera feed through the interface as long a webcam is plugged into the Raspberry Pi.
