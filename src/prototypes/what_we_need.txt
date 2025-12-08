@@ -1,0 +1,11 @@
+Live system ready to run on local hardware or via accessible test environment (with all
+supporting files/instructions).
+
+The following supporting materials must be available:
+- Setup/launch instructions
+- User credentials (if authentication required)
+- Test data, sample input files (e.g., videos, images)
+- A script outlining the execution flow
+
+
+
