@@ -1,73 +1,55 @@
-# Welcome to your Lovable project
+# Drone Dashboard
 
-## Project info
+A Vite-based dashboard for monitoring and controlling drones via a Raspberry Pi server.
 
-**URL**: https://lovable.dev/projects/54e9cc04-fc78-47e9-ba82-95dba7497600
+## Prerequisites
 
-## How can I edit this code?
+- **Raspberry Pi**: Python 3.x installed
+- **Development Machine**: Node.js and npm installed
 
-There are several ways of editing your application.
+## Setup and Running
 
-**Use Lovable**
+### 1. Raspberry Pi Server Setup
 
-Simply visit the [Lovable Project](https://lovable.dev/projects/54e9cc04-fc78-47e9-ba82-95dba7497600) and start prompting.
+On your Raspberry Pi, navigate to the `python_server` directory and run the following scripts. You only need to put the two python scripts from the `python_server` directory onto the Pi:
 
-Changes made via Lovable will be committed automatically to this repo.
+```bash
+# Run the wifi access point creation script
+python create_ap.py
 
-**Use your preferred IDE**
+# Run the server
+python server.py
+```
 
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
+The Python server will handle drone communication and serve data to the dashboard.
 
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
+### 2. Vite Dashboard Setup
 
-Follow these steps:
+On your development machine, in the main project directory:
 
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
+```bash
+# Install dependencies (first time only)
+npm install
 
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+# Start the development server
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+The Vite dashboard will be available at the URL shown in the terminal `http:localhost:8080`.
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+## Project Structure
 
-**Use GitHub Codespaces**
+- `python_server/` - Raspberry Pi server scripts
+  - `create_ap.py` - Access point setup
+  - `server.py` - Main server application
+- `src/` - Vite application source code
+  - `components/drone/` - Drone-specific UI components
+  - `pages/` - Application pages
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+## Usage
 
-## What technologies are used for this project?
-
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/54e9cc04-fc78-47e9-ba82-95dba7497600) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+1. Ensure the Raspberry Pi server is running and accessible
+2. Connect to the Raspberry Pi wifi named "Pi-Drone" on a seperate computer
+3. Start the Vite development server
+4. Open the dashboard in your browser
+5. Monitor drone status, GPS data, and camera feed through the interface as long a webcam is plugged into the Raspberry Pi.
