@@ -36,6 +36,19 @@ npm run dev
 ```
 
 The Vite dashboard will be available at the URL shown in the terminal `http:localhost:8080`.
+# Get the IP from the Raspberry Pi
+
+On the PI, open the terminal and type the command 
+```bash
+hostname -I
+#This will output the IP of the Pi, this must be done after create_ap.py has ran
+```
+Next, navigate to src\components\drone\CameraFeed.tsx and make the following modification
+```
+const VIDEO_URL = "{YOUR PI IP HERE}:8000/video";
+```
+Once everything is running and the frontend device is connected to the PI, the live video feed will automatically show up
+
 
 ## Project Structure
 
