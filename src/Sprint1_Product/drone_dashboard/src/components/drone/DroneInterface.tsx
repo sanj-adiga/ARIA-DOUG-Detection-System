@@ -47,7 +47,6 @@ interface TelemetryResponse {
   }[];
 }
 
-// URL of your Pi’s telemetry endpoint
 const TELEMETRY_URL = "http://10.42.0.1:8000/telemetry";
 
 const DroneInterface: React.FC = () => {
@@ -59,10 +58,11 @@ const DroneInterface: React.FC = () => {
   const [satellites, setSatellites] = useState(12);
 
   // 👇 make this state *updatable* from telemetry
-  const [currentPosition, setCurrentPosition] = useState({
-    latitude: 37.7749,
-    longitude: -122.4194,
-  });
+ const [currentPosition, setCurrentPosition] = useState({
+  latitude: 43.00896,
+  longitude: -81.27432,
+});
+
 
   // 👇 start with empty history; fill from telemetry
   const [gpsPings, setGpsPings] = useState<GpsPing[]>([]);
@@ -103,8 +103,7 @@ const DroneInterface: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  // ❌ REMOVE: simulated new GPS pings
-  // useEffect(() => { ... }, [currentPosition]);
+
 
   // ✅ NEW: poll Pi for telemetry (currentPosition + gpsPings)
   useEffect(() => {
