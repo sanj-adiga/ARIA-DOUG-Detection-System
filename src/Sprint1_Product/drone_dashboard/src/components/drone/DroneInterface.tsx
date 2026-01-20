@@ -4,7 +4,6 @@ import GpsCompass from "./GpsCompass";
 import GpsPingList from "./GpsPingList";
 import MessagePanel from "./MessagePanel";
 import StatusIndicator from "./StatusIndicator";
-// import DroneMap from "./DroneMap";
 import OfflineDroneMap from "./OfflineDroneMap";
 
 import {
@@ -32,17 +31,13 @@ interface Message {
   type: "sent" | "received" | "system";
 }
 
-// Shape of the JSON coming from Python /telemetry
 interface TelemetryResponse {
-  currentPosition: {
-    latitude: number;
-    longitude: number;
-  };
+  currentPosition: { latitude: number; longitude: number };
   gpsPings: {
     id: string;
     latitude: number;
     longitude: number;
-    timestamp: number | string; // epoch seconds or ISO string
+    timestamp: number | string;
     altitude?: number;
   }[];
 }
@@ -57,14 +52,11 @@ const DroneInterface: React.FC = () => {
   const [temperature, setTemperature] = useState(42);
   const [satellites, setSatellites] = useState(12);
 
-  // 👇 make this state *updatable* from telemetry
- const [currentPosition, setCurrentPosition] = useState({
-  latitude: 43.00896,
-  longitude: -81.27432,
-});
+  const [currentPosition, setCurrentPosition] = useState({
+    latitude: 43.00896,
+    longitude: -81.27432,
+  });
 
-
-  // 👇 start with empty history; fill from telemetry
   const [gpsPings, setGpsPings] = useState<GpsPing[]>([]);
   const [selectedPingId, setSelectedPingId] = useState<string>("");
 
@@ -95,7 +87,6 @@ const DroneInterface: React.FC = () => {
     },
   ]);
 
-  // Simulate heading changes (you can also move this to telemetry later)
   useEffect(() => {
     const interval = setInterval(() => {
       setHeading((prev) => (prev + Math.random() * 2 - 1 + 360) % 360);
@@ -103,9 +94,6 @@ const DroneInterface: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-
-
-  // ✅ NEW: poll Pi for telemetry (currentPosition + gpsPings)
   useEffect(() => {
     const interval = setInterval(async () => {
       try {
@@ -119,13 +107,11 @@ const DroneInterface: React.FC = () => {
         const data: TelemetryResponse = await res.json();
         setIsConnected(true);
 
-        // Update current position from Pi
         setCurrentPosition({
           latitude: data.currentPosition.latitude,
           longitude: data.currentPosition.longitude,
         });
 
-        // Map telemetry pings into GpsPing[]
         const mappedPings: GpsPing[] = data.gpsPings.map((p) => ({
           id: p.id,
           latitude: p.latitude,
@@ -139,8 +125,6 @@ const DroneInterface: React.FC = () => {
 
         setGpsPings(mappedPings);
 
-        // If nothing selected, or the selected one no longer exists,
-        // select the latest ping
         if (
           mappedPings.length > 0 &&
           !mappedPings.find((p) => p.id === selectedPingId)
@@ -151,13 +135,11 @@ const DroneInterface: React.FC = () => {
         console.error("Error fetching telemetry:", err);
         setIsConnected(false);
       }
-    }, 1000); // every 1 second
+    }, 1000);
 
     return () => clearInterval(interval);
   }, [selectedPingId]);
 
-  // Simulate status changes (battery, signal, temp, satellites).
-  // You can later drive these from telemetry too if you want.
   useEffect(() => {
     const interval = setInterval(() => {
       setBattery((prev) => Math.max(0, prev - Math.random() * 0.1));
@@ -183,7 +165,6 @@ const DroneInterface: React.FC = () => {
     };
     setMessages((prev) => [...prev, newMessage]);
 
-    // Simulated response
     setTimeout(() => {
       const responses = [
         "Message received. Acknowledged.",
@@ -209,136 +190,91 @@ const DroneInterface: React.FC = () => {
     gpsPings.find((p) => p.id === selectedPingId) || gpsPings[0] || null;
 
   return (
-    <div className="min-h-screen bg-background grid-bg p-4 lg:p-6">
-      {/* Header */}
-      <header className="mb-6">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl lg:text-3xl text-primary glow-text tracking-wider">
-              DRONE CONTROL SYSTEM
-            </h1>
-            <p className="text-xs text-muted-foreground mt-1 tracking-widest uppercase">
-              Tactical Monitoring Interface v2.0
-            </p>
-          </div>
+    <div className="relative h-screen w-screen bg-background overflow-hidden">
+      {/* Base layer: camera feed */}
+      <CameraFeed isConnected={isConnected} className="absolute inset-0" />
 
-          {/* Status bar */}
-          <div className="flex flex-wrap gap-2 lg:gap-3">
-            <StatusIndicator
-              label="Connection"
-              value={isConnected ? "ONLINE" : "OFFLINE"}
-              status={isConnected ? "good" : "danger"}
-              icon={
-                isConnected ? (
-                  <Wifi className="w-4 h-4" />
-                ) : (
-                  <WifiOff className="w-4 h-4" />
-                )
-              }
-            />
-            <StatusIndicator
-              label="Battery"
-              value={`${battery.toFixed(0)}%`}
-              status={
-                battery > 50 ? "good" : battery > 20 ? "warning" : "danger"
-              }
-              icon={<Battery className="w-4 h-4" />}
-            />
-            <StatusIndicator
-              label="Signal"
-              value={`${signalStrength.toFixed(0)}%`}
-              status={
-                signalStrength > 70
-                  ? "good"
-                  : signalStrength > 40
-                  ? "warning"
-                  : "danger"
-              }
-              icon={<Signal className="w-4 h-4" />}
-            />
-            <StatusIndicator
-              label="Temp"
-              value={`${temperature.toFixed(0)}°C`}
-              status={
-                temperature < 60
-                  ? "good"
-                  : temperature < 75
-                  ? "warning"
-                  : "danger"
-              }
-              icon={<Thermometer className="w-4 h-4" />}
-            />
-            <StatusIndicator
-              label="GPS"
-              value={`${satellites} SAT`}
-              status={
-                satellites >= 8
-                  ? "good"
-                  : satellites >= 4
-                  ? "warning"
-                  : "danger"
-              }
-              icon={<Satellite className="w-4 h-4" />}
+      {/* Overlay layer */}
+      <div className="absolute inset-0 pointer-events-none">
+        {/* Top header/status bar */}
+        <div className="pointer-events-auto absolute top-0 left-0 right-0 p-3 sm:p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-3">
+              <h1 className="font-display text-lg sm:text-2xl text-primary glow-text tracking-wider">
+                A.R.I.A and D.O.U.G
+              </h1>
+              <p className="text-[10px] text-muted-foreground mt-1 tracking-widest uppercase">
+                Tactical Monitoring Interface v2.0
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <StatusIndicator
+                label="Connection"
+                value={isConnected ? "ONLINE" : "OFFLINE"}
+                status={isConnected ? "good" : "danger"}
+                icon={isConnected ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+              />
+              <StatusIndicator
+                label="Battery"
+                value={`${battery.toFixed(0)}%`}
+                status={battery > 50 ? "good" : battery > 20 ? "warning" : "danger"}
+                icon={<Battery className="w-4 h-4" />}
+              />
+              <StatusIndicator
+                label="Signal"
+                value={`${signalStrength.toFixed(0)}%`}
+                status={signalStrength > 70 ? "good" : signalStrength > 40 ? "warning" : "danger"}
+                icon={<Signal className="w-4 h-4" />}
+              />
+              <StatusIndicator
+                label="Temp"
+                value={`${temperature.toFixed(0)}°C`}
+                status={temperature < 60 ? "good" : temperature < 75 ? "warning" : "danger"}
+                icon={<Thermometer className="w-4 h-4" />}
+              />
+              <StatusIndicator
+                label="GPS"
+                value={`${satellites} SAT`}
+                status={satellites >= 8 ? "good" : satellites >= 4 ? "warning" : "danger"}
+                icon={<Satellite className="w-4 h-4" />}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Map (bottom-right overlay) */}
+        <div className="pointer-events-auto absolute bottom-4 left-4 w-[320px] h-[220px] sm:w-[420px] sm:h-[280px] lg:w-[520px] lg:h-[340px]">
+          <div className="h-full w-full">
+            <OfflineDroneMap
+              currentPosition={currentPosition}
+              gpsPings={gpsPings}
+              selectedPingId={selectedPingId}
             />
           </div>
         </div>
-      </header>
 
-      {/* Main grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
-        {/* Camera feed */}
-        <div className="lg:col-span-6">
-          <CameraFeed isConnected={isConnected} />
+        {/* Compass (top-right, under header) */}
+        <div className="pointer-events-auto absolute top-[96px] sm:top-[104px] right-4 w-[260px]">
+          <GpsCompass currentPosition={currentPosition} latestPing={selectedPing} heading={heading} />
         </div>
 
-        {/* Map */}
-        <div className="lg:col-span-6 h-[400px] lg:h-auto">
-          <OfflineDroneMap
-            currentPosition={currentPosition}
-            gpsPings={gpsPings}
-            selectedPingId={selectedPingId}
-          />
+        {/* GPS Pings (bottom-left) */}
+        <div className="pointer-events-auto absolute bottom-4 right-4 w-[320px]">
+          <GpsPingList pings={gpsPings} selectedPingId={selectedPingId} onSelectPing={handleSelectPing} />
         </div>
 
-        {/* GPS Compass */}
-        <div className="lg:col-span-3">
-          <GpsCompass
-            currentPosition={currentPosition}
-            latestPing={selectedPing}
-            heading={heading}
-          />
+        {/* Messages (right-middle; collapses nicely on smaller screens) */}
+        <div className="pointer-events-auto absolute top-[96px] sm:top-[104px] left-4 sm:left-auto sm:right-4 sm:top-auto sm:bottom-[360px] w-[320px] max-w-[calc(100vw-2rem)]">
+          <MessagePanel messages={messages} onSendMessage={handleSendMessage} isConnected={isConnected} />
         </div>
 
-        {/* GPS Ping List */}
-        <div className="lg:col-span-4">
-          <GpsPingList
-            pings={gpsPings}
-            selectedPingId={selectedPingId}
-            onSelectPing={handleSelectPing}
-          />
-        </div>
-
-        {/* Message Panel */}
-        <div className="lg:col-span-5">
-          <MessagePanel
-            messages={messages}
-            onSendMessage={handleSendMessage}
-            isConnected={isConnected}
-          />
-        </div>
-      </div>
-
-      {/* Footer status */}
-      <footer className="mt-6 flex items-center justify-between text-xs text-muted-foreground">
-        <div className="flex items-center gap-2">
+        {/* Footer/status (bottom center) */}
+        <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-xs text-muted-foreground flex items-center gap-2 bg-card/40 backdrop-blur-sm px-3 py-1 rounded">
           <Radio className="w-4 h-4 text-primary animate-pulse" />
           <span>Transmitting on secure channel</span>
         </div>
-        <div>
-          System Time:{" "}
-          {new Date().toLocaleTimeString("en-US", { hour12: false })}
-        </div>
-      </footer>
+      </div>
     </div>
   );
 };
