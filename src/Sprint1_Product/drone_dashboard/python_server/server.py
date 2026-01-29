@@ -6,6 +6,7 @@ import sqlite3
 import math
 import os
 import threading
+import numpy as np
 from pymavlink import mavutil
 from picamera2 import Picamera2
 
@@ -297,41 +298,139 @@ threading.Thread(target=_telemetry_thread, daemon=True).start()
 
 
 # =========================================================
-# VIDEO (Picamera2 / libcamera)
+# VIDEO (Picamera2 / libcamera) - optimized for FPS
 # =========================================================
-FRAME_W, FRAME_H = 640, 480
+
+# --- Tunables ---
+VIDEO_SIZE = (1280, 720)          # try (960, 540) for higher FPS
+TARGET_FPS = 30                   # 20-30 recommended
+JPEG_QUALITY = 75                 # 65-85, lower = faster
+WB_ROI = 0.55                     # center ROI fraction
+WB_STRIDE = 4                     # subsample for WB gain computation
+WB_INTERVAL_S = 1.0               # recompute WB gains every N seconds
+WB_BLEND = 0.85                   # tame WB correction (0..1). 1=full
+DO_RB_SWAP = True                 # you needed this for correct colors
+
+
+def compute_gains_grayworld(bgr, roi=WB_ROI, stride=WB_STRIDE):
+    h, w = bgr.shape[:2]
+    rw, rh = int(w * roi), int(h * roi)
+    x0 = (w - rw) // 2
+    y0 = (h - rh) // 2
+
+    patch = bgr[y0:y0 + rh:stride, x0:x0 + rw:stride].astype(np.float32)
+
+    mb = float(np.mean(patch[:, :, 0])) + 1e-6
+    mg = float(np.mean(patch[:, :, 1])) + 1e-6
+    mr = float(np.mean(patch[:, :, 2])) + 1e-6
+
+    m = (mb + mg + mr) / 3.0
+    sb, sg, sr = m / mb, m / mg, m / mr
+
+    # tame to avoid overreaction
+    sb = 1.0 + (sb - 1.0) * WB_BLEND
+    sg = 1.0 + (sg - 1.0) * WB_BLEND
+    sr = 1.0 + (sr - 1.0) * WB_BLEND
+
+    return sb, sg, sr
+
+
+def make_luts(sb, sg, sr):
+    x = np.arange(256, dtype=np.float32)
+    lut_b = np.clip(x * sb, 0, 255).astype(np.uint8)
+    lut_g = np.clip(x * sg, 0, 255).astype(np.uint8)
+    lut_r = np.clip(x * sr, 0, 255).astype(np.uint8)
+    return lut_b, lut_g, lut_r
+
+
+def apply_luts(bgr, luts):
+    lut_b, lut_g, lut_r = luts
+    b, g, r = cv2.split(bgr)
+    b = cv2.LUT(b, lut_b)
+    g = cv2.LUT(g, lut_g)
+    r = cv2.LUT(r, lut_r)
+    return cv2.merge((b, g, r))
+
 
 picam2 = Picamera2()
-video_config = picam2.create_video_configuration(
-    main={"size": (FRAME_W, FRAME_H), "format": "BGR888"}
+config = picam2.create_video_configuration(
+    main={"size": VIDEO_SIZE, "format": "BGR888"}  # OpenCV-native
 )
-picam2.configure(video_config)
+picam2.configure(config)
+
+# Disable libcamera AWB so it doesn't fight our correction (faster + stable)
+picam2.set_controls({
+    "AwbEnable": 0,
+    "Saturation": 1.0,
+    "Contrast": 1.0,
+})
+
 picam2.start()
 
 camera_lock = threading.Lock()
+latest_jpeg = None
+latest_lock = threading.Lock()
 
 
-def generate_frames():
+def camera_worker():
+    global latest_jpeg
+
+    # initial neutral LUTs
+    luts = make_luts(1.0, 1.0, 1.0)
+    last_wb_update = 0.0
+    frame_period = 1.0 / max(1, TARGET_FPS)
+
     while True:
+        t0 = time.time()
         try:
             with camera_lock:
                 frame = picam2.capture_array()
 
-            ret, buffer = cv2.imencode(".jpg", frame)
-            if not ret:
-                continue
+            # Fix swapped red/blue if needed
+            if DO_RB_SWAP:
+                frame = frame[:, :, ::-1]
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
 
-            frame_bytes = buffer.tobytes()
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
+            now = time.time()
+            if now - last_wb_update >= WB_INTERVAL_S:
+                sb, sg, sr = compute_gains_grayworld(frame)
+                luts = make_luts(sb, sg, sr)
+                last_wb_update = now
+
+            frame = apply_luts(frame, luts)
+
+            ok, buf = cv2.imencode(
+                ".jpg",
+                frame,
+                [int(cv2.IMWRITE_JPEG_QUALITY), int(JPEG_QUALITY)],
             )
-
-            time.sleep(0.03)  # ~30 FPS
+            if ok:
+                with latest_lock:
+                    latest_jpeg = buf.tobytes()
 
         except Exception as e:
-            print("[video] error:", repr(e))
-            time.sleep(0.5)
+            print("[camera_worker] error:", repr(e))
+            time.sleep(0.2)
+
+        dt = time.time() - t0
+        if dt < frame_period:
+            time.sleep(frame_period - dt)
+
+
+threading.Thread(target=camera_worker, daemon=True).start()
+
+
+def generate_frames():
+    while True:
+        with latest_lock:
+            data = latest_jpeg
+
+        if data:
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n" + data + b"\r\n"
+            )
+        time.sleep(0.01)
 
 
 @app.route("/video")
