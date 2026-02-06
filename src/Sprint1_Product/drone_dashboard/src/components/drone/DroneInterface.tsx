@@ -192,7 +192,8 @@ const DroneInterface: React.FC = () => {
   return (
     <div className="relative h-screen w-screen bg-background overflow-hidden">
       {/* Base layer: camera feed */}
-      <CameraFeed isConnected={isConnected} className="absolute inset-0" />
+      {/* <CameraFeed isConnected={isConnected} className="absolute inset-0" /> */}
+      <CameraFeed className="absolute inset-0" />
 
       {/* Overlay layer */}
       <div className="absolute inset-0 pointer-events-none">
