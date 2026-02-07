@@ -1,14 +1,13 @@
 from flask import Flask, Response, jsonify, abort
 from flask_cors import CORS
-import cv2
-import time
 import sqlite3
-import math
 import os
+import time
 import threading
-import numpy as np
+import math
+
+# Only needed if you want Pixhawk support
 from pymavlink import mavutil
-from picamera2 import Picamera2
 
 app = Flask(__name__)
 CORS(app)
@@ -42,8 +41,8 @@ def _mbtiles_get_tile(z: int, x: int, y: int):
         return None, None
 
     tile_y = (2**z - 1) - y if MBTILES_ASSUME_TMS else y
-
     cache_key = (z, x, y, MBTILES_ASSUME_TMS)
+
     cached = _tile_cache_get(cache_key)
     if cached is not None:
         return cached
@@ -98,44 +97,37 @@ def mbtiles_status():
         out["tile_count"] = cur.fetchone()[0]
         cur.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles")
         out["zoom_min"], out["zoom_max"] = cur.fetchone()
-
-        try:
-            cur.execute("SELECT value FROM metadata WHERE name='bounds'")
-            r = cur.fetchone()
-            out["bounds_metadata"] = r[0] if r else None
-        except Exception:
-            out["bounds_metadata"] = None
-
         con.close()
     except Exception as e:
         out["error"] = str(e)
 
     return jsonify(out)
 
-
 # =========================================================
-# TELEMETRY SETTINGS (Pixhawk via USB MAVLink)
+# TELEMETRY SETTINGS
 # =========================================================
-CURRENT_LAT = 43.00896
-CURRENT_LNG = -81.27432
-CURRENT_ALT = 15.2
+DEFAULT_LAT = 43.00896
+DEFAULT_LNG = -81.27432
+DEFAULT_ALT = 15.2
 
-SIMULATE_GPS = False
+# If Pixhawk not connected, set this True to simulate movement + pings
+SIMULATE_WHEN_DISCONNECTED = True
 
 MAVLINK_PORT = "/dev/ttyACM0"
 MAVLINK_BAUD = 115200
 
-SIM_CENTER_LAT = CURRENT_LAT
-SIM_CENTER_LNG = CURRENT_LNG
+SIM_CENTER_LAT = DEFAULT_LAT
+SIM_CENTER_LNG = DEFAULT_LNG
 SIM_RADIUS = 0.00035
 SIM_ANGULAR_SPEED = 0.10
 _sim_angle = 0.0
 
 telemetry_state = {
     "source": "default",
-    "currentPosition": {"latitude": CURRENT_LAT, "longitude": CURRENT_LNG},
+    "currentPosition": {"latitude": DEFAULT_LAT, "longitude": DEFAULT_LNG},
     "gpsPings": [],
-    "altitude": CURRENT_ALT,
+
+    "altitude": DEFAULT_ALT,
     "armed": None,
     "battery": {"voltage": None, "current": None},
     "attitude": {"roll": None, "pitch": None, "yaw": None},
@@ -151,15 +143,6 @@ telemetry_state = {
 telemetry_lock = threading.Lock()
 
 
-def _simulate_position():
-    global _sim_angle
-    _sim_angle += SIM_ANGULAR_SPEED
-    lat = SIM_CENTER_LAT + SIM_RADIUS * math.cos(_sim_angle)
-    lng = SIM_CENTER_LNG + SIM_RADIUS * math.sin(_sim_angle)
-    alt = CURRENT_ALT
-    return lat, lng, alt
-
-
 def _append_ping(lat, lng, alt, ts):
     ping = {
         "id": f"ping-{int(ts * 1000)}",
@@ -172,33 +155,37 @@ def _append_ping(lat, lng, alt, ts):
     telemetry_state["gpsPings"] = telemetry_state["gpsPings"][-50:]
 
 
+def _ensure_default_ping():
+    """Guarantee at least one ping exists so the map/UI has something to plot/center on."""
+    if len(telemetry_state["gpsPings"]) == 0:
+        now = time.time()
+        _append_ping(
+            telemetry_state["currentPosition"]["latitude"],
+            telemetry_state["currentPosition"]["longitude"],
+            telemetry_state.get("altitude", DEFAULT_ALT),
+            now
+        )
+
+
+def _simulate_position():
+    global _sim_angle
+    _sim_angle += SIM_ANGULAR_SPEED
+    lat = SIM_CENTER_LAT + SIM_RADIUS * math.cos(_sim_angle)
+    lng = SIM_CENTER_LNG + SIM_RADIUS * math.sin(_sim_angle)
+    alt = DEFAULT_ALT
+    return lat, lng, alt
+
+
 def _telemetry_thread():
     last_ping_push = 0.0
 
     while True:
-        if SIMULATE_GPS:
-            now = time.time()
-            lat, lng, alt = _simulate_position()
-            with telemetry_lock:
-                telemetry_state["source"] = "sim"
-                telemetry_state["currentPosition"]["latitude"] = float(lat)
-                telemetry_state["currentPosition"]["longitude"] = float(lng)
-                telemetry_state["altitude"] = float(alt)
-                telemetry_state["link"]["connected"] = False
-                telemetry_state["link"]["lastUpdate"] = now
-
-                if now - last_ping_push >= 0.5:
-                    _append_ping(lat, lng, alt, now)
-                    last_ping_push = now
-
-            time.sleep(0.1)
-            continue
-
+        # Try Pixhawk first
         try:
             m = mavutil.mavlink_connection(MAVLINK_PORT, baud=MAVLINK_BAUD)
-            m.wait_heartbeat(timeout=15)
-            hb_time = time.time()
+            m.wait_heartbeat(timeout=10)
 
+            hb_time = time.time()
             with telemetry_lock:
                 telemetry_state["link"]["connected"] = True
                 telemetry_state["link"]["lastHeartbeat"] = hb_time
@@ -238,9 +225,7 @@ def _telemetry_thread():
                             else None
                         )
                         telemetry_state["battery"]["current"] = (
-                            None
-                            if msg.current_battery == -1
-                            else float(msg.current_battery) / 100.0
+                            None if msg.current_battery == -1 else float(msg.current_battery) / 100.0
                         )
 
                     elif t == "GLOBAL_POSITION_INT":
@@ -260,192 +245,47 @@ def _telemetry_thread():
 
                     elif t == "GPS_RAW_INT":
                         telemetry_state["gps"]["fix_type"] = int(msg.fix_type)
-                        telemetry_state["gps"]["satellites"] = int(
-                            msg.satellites_visible
-                        )
-
-                        if msg.fix_type >= 2:
-                            lat = msg.lat / 1e7
-                            lng = msg.lon / 1e7
-                            alt = msg.alt / 1000.0
-
-                            telemetry_state["source"] = "pixhawk"
-                            telemetry_state["currentPosition"]["latitude"] = float(lat)
-                            telemetry_state["currentPosition"]["longitude"] = float(lng)
-                            telemetry_state["altitude"] = float(alt)
-
-                            if now - last_ping_push >= 0.5:
-                                _append_ping(lat, lng, alt, now)
-                                last_ping_push = now
+                        telemetry_state["gps"]["satellites"] = int(msg.satellites_visible)
 
         except Exception as e:
             err = repr(e)
-            print("[telemetry] MAVLink error:", err)
             with telemetry_lock:
                 telemetry_state["link"]["connected"] = False
                 telemetry_state["link"]["lastError"] = err
                 telemetry_state["link"]["lastUpdate"] = time.time()
-            time.sleep(1.0)
+
+                # Ensure the UI always has *something* to plot
+                telemetry_state["source"] = "default"
+                telemetry_state["currentPosition"]["latitude"] = float(DEFAULT_LAT)
+                telemetry_state["currentPosition"]["longitude"] = float(DEFAULT_LNG)
+                telemetry_state["altitude"] = float(DEFAULT_ALT)
+
+                _ensure_default_ping()
+
+            if SIMULATE_WHEN_DISCONNECTED:
+                now = time.time()
+                lat, lng, alt = _simulate_position()
+                with telemetry_lock:
+                    telemetry_state["source"] = "sim"
+                    telemetry_state["currentPosition"]["latitude"] = float(lat)
+                    telemetry_state["currentPosition"]["longitude"] = float(lng)
+                    telemetry_state["altitude"] = float(alt)
+
+                    if now - last_ping_push >= 0.5:
+                        _append_ping(lat, lng, alt, now)
+                        last_ping_push = now
+
+            time.sleep(0.3)
 
 
 @app.route("/telemetry")
 def telemetry():
     with telemetry_lock:
+        _ensure_default_ping()
         return jsonify(telemetry_state)
 
 
 threading.Thread(target=_telemetry_thread, daemon=True).start()
-
-
-# =========================================================
-# VIDEO (Picamera2 / libcamera) - optimized for FPS
-# =========================================================
-
-# --- Tunables ---
-VIDEO_SIZE = (1280, 720)          # try (960, 540) for higher FPS
-TARGET_FPS = 30                   # 20-30 recommended
-JPEG_QUALITY = 75                 # 65-85, lower = faster
-WB_ROI = 0.55                     # center ROI fraction
-WB_STRIDE = 4                     # subsample for WB gain computation
-WB_INTERVAL_S = 1.0               # recompute WB gains every N seconds
-WB_BLEND = 0.85                   # tame WB correction (0..1). 1=full
-DO_RB_SWAP = True                 # you needed this for correct colors
-
-
-def compute_gains_grayworld(bgr, roi=WB_ROI, stride=WB_STRIDE):
-    h, w = bgr.shape[:2]
-    rw, rh = int(w * roi), int(h * roi)
-    x0 = (w - rw) // 2
-    y0 = (h - rh) // 2
-
-    patch = bgr[y0:y0 + rh:stride, x0:x0 + rw:stride].astype(np.float32)
-
-    mb = float(np.mean(patch[:, :, 0])) + 1e-6
-    mg = float(np.mean(patch[:, :, 1])) + 1e-6
-    mr = float(np.mean(patch[:, :, 2])) + 1e-6
-
-    m = (mb + mg + mr) / 3.0
-    sb, sg, sr = m / mb, m / mg, m / mr
-
-    # tame to avoid overreaction
-    sb = 1.0 + (sb - 1.0) * WB_BLEND
-    sg = 1.0 + (sg - 1.0) * WB_BLEND
-    sr = 1.0 + (sr - 1.0) * WB_BLEND
-
-    return sb, sg, sr
-
-
-def make_luts(sb, sg, sr):
-    x = np.arange(256, dtype=np.float32)
-    lut_b = np.clip(x * sb, 0, 255).astype(np.uint8)
-    lut_g = np.clip(x * sg, 0, 255).astype(np.uint8)
-    lut_r = np.clip(x * sr, 0, 255).astype(np.uint8)
-    return lut_b, lut_g, lut_r
-
-
-def apply_luts(bgr, luts):
-    lut_b, lut_g, lut_r = luts
-    b, g, r = cv2.split(bgr)
-    b = cv2.LUT(b, lut_b)
-    g = cv2.LUT(g, lut_g)
-    r = cv2.LUT(r, lut_r)
-    return cv2.merge((b, g, r))
-
-
-picam2 = Picamera2()
-config = picam2.create_video_configuration(
-    main={"size": VIDEO_SIZE, "format": "BGR888"}  # OpenCV-native
-)
-picam2.configure(config)
-
-# Disable libcamera AWB so it doesn't fight our correction (faster + stable)
-picam2.set_controls({
-    "AwbEnable": 0,
-    "Saturation": 1.0,
-    "Contrast": 1.0,
-})
-
-picam2.start()
-
-camera_lock = threading.Lock()
-latest_jpeg = None
-latest_lock = threading.Lock()
-
-
-def camera_worker():
-    global latest_jpeg
-
-    # initial neutral LUTs
-    luts = make_luts(1.0, 1.0, 1.0)
-    last_wb_update = 0.0
-    frame_period = 1.0 / max(1, TARGET_FPS)
-
-    while True:
-        t0 = time.time()
-        try:
-            with camera_lock:
-                frame = picam2.capture_array()
-
-            # Fix swapped red/blue if needed
-            if DO_RB_SWAP:
-                frame = frame[:, :, ::-1]
-            frame = cv2.rotate(frame, cv2.ROTATE_180)
-
-            now = time.time()
-            if now - last_wb_update >= WB_INTERVAL_S:
-                sb, sg, sr = compute_gains_grayworld(frame)
-                luts = make_luts(sb, sg, sr)
-                last_wb_update = now
-
-            frame = apply_luts(frame, luts)
-
-            ok, buf = cv2.imencode(
-                ".jpg",
-                frame,
-                [int(cv2.IMWRITE_JPEG_QUALITY), int(JPEG_QUALITY)],
-            )
-            if ok:
-                with latest_lock:
-                    latest_jpeg = buf.tobytes()
-
-        except Exception as e:
-            print("[camera_worker] error:", repr(e))
-            time.sleep(0.2)
-
-        dt = time.time() - t0
-        if dt < frame_period:
-            time.sleep(frame_period - dt)
-
-
-threading.Thread(target=camera_worker, daemon=True).start()
-
-
-def generate_frames():
-    while True:
-        with latest_lock:
-            data = latest_jpeg
-
-        if data:
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + data + b"\r\n"
-            )
-        time.sleep(0.01)
-
-
-@app.route("/video")
-def video():
-    headers = {
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-        "Pragma": "no-cache",
-        "Expires": "0",
-        "X-Accel-Buffering": "no",
-    }
-    return Response(
-        generate_frames(),
-        mimetype="multipart/x-mixed-replace; boundary=frame",
-        headers=headers,
-    )
 
 
 @app.route("/health")
@@ -454,13 +294,7 @@ def health():
 
 
 if __name__ == "__main__":
-    try:
-        print("[server] MBTILES_PATH =", MBTILES_PATH)
-        print("[server] MBTiles exists:", os.path.exists(MBTILES_PATH))
-        print("[server] MAVLink port =", MAVLINK_PORT)
-        app.run(host="0.0.0.0", port=8000, debug=False, threaded=True)
-    finally:
-        try:
-            picam2.stop()
-        except Exception:
-            pass
+    print("[server] MBTILES_PATH =", MBTILES_PATH)
+    print("[server] MBTiles exists:", os.path.exists(MBTILES_PATH))
+    print("[server] MAVLink port =", MAVLINK_PORT)
+    app.run(host="0.0.0.0", port=8000, debug=False, threaded=True)
