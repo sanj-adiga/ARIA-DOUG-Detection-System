@@ -8,12 +8,11 @@ The Raspberry Pi acts as the central communication hub between the flight contro
 
 It provides:
 
-- A telemetry API endpoint consumed by the frontend providing live GPS coordinates of the drone
+- A telemetry API endpoint consumed by the frontend
 - A raw camera video stream
 - An ML-annotated video stream (currently mock-integrated)
+- Offline map tiles for GPS tracking without internet connectivity
 - A Wi-Fi access point for direct ground station connection
-
-The machine learning model itself runs on the ground station, not on the Raspberry Pi.
 
 ---
 
@@ -31,7 +30,7 @@ drone_dashboard/
 ├── python_server/
 │   ├── create_ap.py      # Wi-Fi access point setup
 │   ├── server.py         # Telemetry server
-│   └── stream_server.py  # Camera streaming server for ML model
+│   └── stream_server.py  # Camera streaming server
 └── src/                  # Vite application source code
     ├── components/drone/ # Drone-specific UI components
     └── pages/           # Application pages
@@ -179,13 +178,59 @@ The ground station connects to this network to access telemetry and video stream
 
 ---
 
+### 4. Offline Map Tiles (`server.py`)
+
+Serves pre-downloaded MBTiles for offline mapping capability.
+
+#### Map Tile Endpoint
+
+Served at:
+
+```
+http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png
+```
+
+Frontend reference (in `OfflineDroneMap.tsx`):
+
+```typescript
+const TILE_URL = "http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png";
+```
+
+**Purpose:**
+
+The system uses offline map tiles to enable GPS tracking and visualization without requiring internet connectivity. This is critical for drone operations in remote areas or when operating on the isolated Pi-Drone network.
+
+**Features:**
+
+- Displays drone current position with marker
+- Renders GPS trail polyline showing flight path history
+- Supports manual markers for waypoints or points of interest
+- Interactive map with zoom and pan capabilities using Leaflet
+
+**Data Flow:**
+
+```
+MBTiles file → Raspberry Pi → /tiles/{z}/{x}/{y}.png → Frontend Map
+GPS data → Telemetry → Map markers and polyline
+```
+
+**Setup:**
+
+1. Place your `.mbtiles` file on the Raspberry Pi
+2. Configure `server.py` to serve tiles from the MBTiles file
+3. Ensure the tile endpoint matches the `TILE_URL` in `OfflineDroneMap.tsx`
+
+The frontend automatically requests map tiles as users pan and zoom, with all tiles served locally from the Raspberry Pi.
+
+---
+
 ## Usage
 
 1. Ensure the Raspberry Pi server is running and accessible
 2. Connect to the Raspberry Pi Wi-Fi network named "Pi-Drone" on a separate computer
 3. Start the Vite development server on your development machine
 4. Open the dashboard in your browser
-5. Monitor drone status, GPS data, and camera feed through the interface (ensure a Pi-Cam is plugged into the Raspberry Pi via CSI ribbon connection)
+5. Monitor drone status, GPS data, and camera feed through the interface (ensure a webcam is plugged into the Raspberry Pi)
 
 Once everything is running and the frontend device is connected to the Pi, the live video feed will automatically show up.
 
@@ -195,6 +240,7 @@ Once everything is running and the frontend device is connected to the Pi, the l
 
 - Telemetry endpoint functional
 - Raw camera streaming functional
+- Offline map tiles functional
 - ML stream currently uses a mock model
 - Full ML integration pending
 
@@ -207,6 +253,7 @@ The Drone Dashboard system enables:
 - Real-time telemetry monitoring from the flight controller
 - Live raw camera video streaming
 - ML-annotated video forwarding (in development)
+- Offline GPS mapping and flight path visualization
 - Direct Wi-Fi network connection between drone and ground station
 
 The Raspberry Pi acts as the networking and streaming bridge between the drone hardware and the ground station dashboard.
