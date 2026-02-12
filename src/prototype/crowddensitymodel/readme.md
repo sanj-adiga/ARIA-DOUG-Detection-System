@@ -1,5 +1,7 @@
 ## Crowd Counting with CSRNet
 
+Link to the dataset: https://github.com/VisDrone/VisDrone-Dataset
+
 This project trains and runs a crowd density estimation model.
 
 Instead of detecting each person individually, the model predicts a density map.
