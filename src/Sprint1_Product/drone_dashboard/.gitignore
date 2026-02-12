@@ -12,7 +12,7 @@ dist
 dist-ssr
 *.local
 .env
-
+python_server/*.pt
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
