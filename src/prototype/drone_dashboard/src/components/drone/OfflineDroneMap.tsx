@@ -31,7 +31,7 @@ L.Icon.Default.mergeOptions({
   shadowUrl: new URL("leaflet/dist/images/marker-shadow.png", import.meta.url).toString(),
 });
 
-const TILE_URL = "http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png";
+const TILE_URL = "http://10.0.0.191:8000/tiles/{z}/{x}/{y}.png";
 const DEFAULT_ZOOM = 17;
 
 function Recenter({ center, zoom }: { center: [number, number]; zoom: number }) {
