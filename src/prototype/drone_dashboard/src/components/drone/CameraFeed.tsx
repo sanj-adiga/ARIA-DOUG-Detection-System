@@ -6,9 +6,9 @@ type Props = {
 };
 
 // Use direct MJPEG endpoints (NOT the *_page endpoints)
-const RAW_STREAM = "http://10.0.0.191:8890/cam";
+const RAW_STREAM = "http://127.0.0.1:8890/cam";
 // Change this to your actual boxes STREAM endpoint if it exists (often /cam_boxes)
-const BOX_STREAM = "http://10.0.0.191:8890/cam_boxes";
+const BOX_STREAM = "http://127.0.0.1:8890/cam_boxes";
 
 const CameraFeed: React.FC<Props> = React.memo(({ className = "", mode = "raw" }) => {
   const src = React.useMemo(() => {

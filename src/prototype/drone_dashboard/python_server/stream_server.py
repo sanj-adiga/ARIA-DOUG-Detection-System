@@ -41,7 +41,7 @@ YOLO_IMGSZ = 960
 YOLO_EVERY_N_FRAMES = 5     # run YOLO every N raw frames
 MAX_SIDE = 960              # downscale input to this max side
 JPEG_QUALITY = 70           # lower = less bandwidth
-STREAM_FPS = 15             # cap MJPEG output fps for stability
+STREAM_FPS = 30             # cap MJPEG output fps for stability
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 if DEVICE.startswith("cuda"):
@@ -86,14 +86,18 @@ def capture_loop(source: str):
         return
 
     while running:
-        # if nobody is watching, idle lightly
-        if not any_clients():
-            time.sleep(0.1)
-            continue
-
         ok, frame = cap.read()
         if not ok or frame is None:
             time.sleep(0.02)
+            continue
+        #if no one is watching, just throw away the frames to keep the decoder synced
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            time.sleep(0.02)
+            continue
+
+        # If nobody is watching, just throw away frames to keep decoder synced
+        if not any_clients():
             continue
 
         frame = maybe_resize(frame, MAX_SIDE)

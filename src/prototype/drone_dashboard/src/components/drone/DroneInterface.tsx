@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import CameraFeed from "./CameraFeed";
 import OfflineDroneMap from "./OfflineDroneMap";
+import MissionConfigurator from "./MissionConfigurator";
 
 import { Radio } from "lucide-react";
 
@@ -30,7 +31,7 @@ interface TelemetryResponse {
     voltage: number | null;
   };
 
-  currentPosition: { latitude: number; longitude: number };
+  currentPosition: { latitude: number; longitude: number } | null;
 
   gps: {
     fix_type: number | null;
@@ -63,10 +64,12 @@ interface ManualMarker {
   timestamp: Date;
 }
 
-//const TELEMETRY_URL = "http://10.42.0.1:8000/telemetry"; //pi url
-const TELEMETRY_URL = "http://10.0.0.191:8000/telemetry"; //pc url
-const COMMAND_BASE_URL = "http://10.0.0.191:8000";
+const TELEMETRY_URL = "http://10.42.0.1:8000/telemetry"; //pi url
+//const TELEMETRY_URL = "http://10.0.0.191:8000/telemetry"; //pc url
+//const COMMAND_BASE_URL = "http://10.0.0.191:8000";
+const COMMAND_BASE_URL = "http://10.42.0.1:8000";
 
+const TILE_URL = "http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png";
 
 const SMS_TO_NUMBER = "TBA";
 function Row({
@@ -92,6 +95,7 @@ const DroneInterface: React.FC = () => {
   const [isConnected, setIsConnected] = useState(true);
   const [cameraMode, setCameraMode] = useState<"raw" | "boxes">("raw");
   const [manualMarkers, setManualMarkers] = useState<ManualMarker[]>([]);
+  const [missionOpen, setMissionOpen] = useState(false);
 
   const [currentPosition, setCurrentPosition] = useState({
     latitude: 43.00896,
@@ -167,10 +171,12 @@ const DroneInterface: React.FC = () => {
         setTelemetry(data);
         setIsConnected(data.link?.connected ?? true);
 
-        setCurrentPosition({
-          latitude: data.currentPosition.latitude,
-          longitude: data.currentPosition.longitude,
-        });
+        if (data.currentPosition) {
+          setCurrentPosition({
+            latitude: data.currentPosition.latitude,
+            longitude: data.currentPosition.longitude,
+          });
+        }
 
         const mappedPings: GpsPing[] = data.gpsPings.map((p) => ({
           id: p.id,
@@ -262,6 +268,14 @@ const DroneInterface: React.FC = () => {
 
           {/* RIGHT: buttons */}
           <div className="flex items-center gap-2 flex-nowrap whitespace-nowrap overflow-x-auto max-w-[70vw]">
+            <button
+              type="button"
+              onClick={() => setMissionOpen(true)}
+              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
+            >
+              Configure Mission
+            </button>
+
             <button
               type="button"
               onClick={dropMarker}
@@ -536,6 +550,12 @@ const DroneInterface: React.FC = () => {
           </div>
         </div>
       </div>
+      <MissionConfigurator
+        isOpen={missionOpen}
+        onClose={() => setMissionOpen(false)}
+        tileUrl={TILE_URL}
+        center={currentPosition}
+      />
 
       {/* Footer/status */}
       <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-xs text-muted-foreground flex items-center gap-2 bg-card/40 backdrop-blur-sm px-3 py-1 rounded z-20">
