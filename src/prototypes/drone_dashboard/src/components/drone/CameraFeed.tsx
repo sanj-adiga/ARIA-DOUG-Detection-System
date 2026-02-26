@@ -5,32 +5,45 @@ type Props = {
   mode?: "raw" | "boxes";
 };
 
-// Use direct MJPEG endpoints (NOT the *_page endpoints)
-const RAW_STREAM = "http://127.0.0.1:8890/cam";
-// Change this to your actual boxes STREAM endpoint if it exists (often /cam_boxes)
-const BOX_STREAM = "http://127.0.0.1:8890/cam_boxes";
+const RAW_URL = "http://10.42.0.1:8889/cam";
+const BOX_URL = "http://10.42.0.134:8890/cam_boxes_page";
 
-const CameraFeed: React.FC<Props> = React.memo(({ className = "", mode = "raw" }) => {
-  const src = React.useMemo(() => {
-    const base = mode === "boxes" ? BOX_STREAM : RAW_STREAM;
-    // cache buster
-    return `${base}?t=${Date.now()}`;
-  }, [mode]);
+const CameraFeed: React.FC<Props> = React.memo(
+  ({ className, mode = "raw" }) => {
+    const src = React.useMemo(() => {
+      const base = mode === "boxes" ? BOX_URL : RAW_URL;
+      return `${base}?t=${Date.now()}`;
+    }, [mode]);
 
-  return (
-    <div className={className} style={{ width: "100%", height: "100%", overflow: "hidden", background: "rgba(10, 15, 25, 0.55)" }}>
-      <img
-        src={src}
-        alt={mode === "boxes" ? "Camera (ML)" : "Camera"}
+    return (
+      <div
+        className={className}
         style={{
+          position: "relative",
           width: "100%",
           height: "100%",
-          objectFit: "contain", // use "cover" if you prefer filling the box (cropping edges)
-          display: "block",
+          overflow: "hidden",
+          background: "#000",
         }}
-      />
-    </div>
-  );
-});
+      >
+        <iframe
+          key={mode}
+          title={mode === "boxes" ? "Camera (ML)" : "Camera"}
+          src={src}
+          allow="autoplay; fullscreen"
+          sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            border: 0,
+            display: "block",
+          }}
+        />
+      </div>
+    );
+  },
+);
 
 export default CameraFeed;
