@@ -1,4 +1,4 @@
-from flask import Flask, Response, jsonify, abort
+from flask import Flask, Response, jsonify, abort, request
 from flask_cors import CORS
 import sqlite3
 import os
@@ -108,12 +108,14 @@ def mbtiles_status():
 # =========================================================
 DEFAULT_LAT = 43.00896
 DEFAULT_LNG = -81.27432
-DEFAULT_ALT = 15.2
+DEFAULT_ALT = 0
 
 # If Pixhawk not connected, set this True to simulate movement + pings
-SIMULATE_WHEN_DISCONNECTED = True
+SIMULATE_WHEN_DISCONNECTED = False
 
-MAVLINK_PORT = "/dev/ttyACM0"
+#MAVLINK_PORT = "/dev/ttyACM0" #raspberry pi port config
+#windows port config
+MAVLINK_PORT = "COM4"
 MAVLINK_BAUD = 115200
 
 SIM_CENTER_LAT = DEFAULT_LAT
@@ -123,12 +125,17 @@ SIM_ANGULAR_SPEED = 0.10
 _sim_angle = 0.0
 
 telemetry_state = {
-    "source": "default",
-    "currentPosition": {"latitude": DEFAULT_LAT, "longitude": DEFAULT_LNG},
+    "source": "Source Not Found",  # "pixhawk" once real messages arrive
+    "currentPosition": None,   # will become {"latitude": ..., "longitude": ...}
     "gpsPings": [],
 
-    "altitude": DEFAULT_ALT,
+    "altitude": None,
     "armed": None,
+
+    "mode": None,          # e.g., "LOITER", "ALT_HOLD"
+    "mode_id": None,       # numeric ArduPilot custom_mode
+    "mission_current": None,  # current mission/waypoint index
+
     "battery": {"voltage": None, "current": None},
     "attitude": {"roll": None, "pitch": None, "yaw": None},
     "gps": {"fix_type": None, "satellites": None},
@@ -141,6 +148,15 @@ telemetry_state = {
 }
 
 telemetry_lock = threading.Lock()
+
+# Shared MAVLink connection for telemetry + commands
+mav_conn = None
+mav_conn_lock = threading.Lock()
+
+def get_mav():
+    """Return active mavlink connection or None."""
+    with mav_conn_lock:
+        return mav_conn
 
 
 def _append_ping(lat, lng, alt, ts):
@@ -155,17 +171,6 @@ def _append_ping(lat, lng, alt, ts):
     telemetry_state["gpsPings"] = telemetry_state["gpsPings"][-50:]
 
 
-def _ensure_default_ping():
-    """Guarantee at least one ping exists so the map/UI has something to plot/center on."""
-    if len(telemetry_state["gpsPings"]) == 0:
-        now = time.time()
-        _append_ping(
-            telemetry_state["currentPosition"]["latitude"],
-            telemetry_state["currentPosition"]["longitude"],
-            telemetry_state.get("altitude", DEFAULT_ALT),
-            now
-        )
-
 
 def _simulate_position():
     global _sim_angle
@@ -175,8 +180,40 @@ def _simulate_position():
     alt = DEFAULT_ALT
     return lat, lng, alt
 
+def _copter_mode_string(mode_id: int) -> str:
+    # ArduCopter flight modes (custom_mode)
+    modes = {
+        0: "STABILIZE",
+        1: "ACRO",
+        2: "ALT_HOLD",
+        3: "AUTO",
+        4: "GUIDED",
+        5: "LOITER",
+        6: "RTL",
+        7: "CIRCLE",
+        9: "LAND",
+        11: "DRIFT",
+        13: "SPORT",
+        14: "FLIP",
+        15: "AUTOTUNE",
+        16: "POSHOLD",
+        17: "BRAKE",
+        18: "THROW",
+        19: "AVOID_ADSB",
+        20: "GUIDED_NOGPS",
+        21: "SMART_RTL",
+        22: "FLOWHOLD",
+        23: "FOLLOW",
+        24: "ZIGZAG",
+        25: "SYSTEMID",
+        26: "AUTOROTATE",
+        27: "AUTO_RTL",
+    }
+    return modes.get(mode_id, f"UNKNOWN({mode_id})")
+
 
 def _telemetry_thread():
+    global mav_conn
     last_ping_push = 0.0
 
     while True:
@@ -184,6 +221,25 @@ def _telemetry_thread():
         try:
             m = mavutil.mavlink_connection(MAVLINK_PORT, baud=MAVLINK_BAUD)
             m.wait_heartbeat(timeout=10)
+            print(f"[mavlink] Connected on {MAVLINK_PORT} @ {MAVLINK_BAUD}")
+            print(f"[mavlink] Heartbeat received: sys={m.target_system} comp={m.target_component}")
+            # Make connection available to command endpoints
+    
+            with mav_conn_lock:
+                mav_conn = m
+            try:
+                # Request all data streams at ~4 Hz (older but widely supported)
+                m.mav.request_data_stream_send(
+                    m.target_system,
+                    m.target_component,
+                    mavutil.mavlink.MAV_DATA_STREAM_ALL,
+                    4,
+                    1
+                )
+                print("[mavlink] Requested MAV_DATA_STREAM_ALL @ 4Hz")
+            except Exception as e:
+                print("[mavlink] request_data_stream failed:", repr(e))
+
 
             hb_time = time.time()
             with telemetry_lock:
@@ -191,9 +247,14 @@ def _telemetry_thread():
                 telemetry_state["link"]["lastHeartbeat"] = hb_time
                 telemetry_state["link"]["lastUpdate"] = hb_time
                 telemetry_state["link"]["lastError"] = None
+                telemetry_state["source"] = "pixhawk"
 
             while True:
                 msg = m.recv_match(blocking=True, timeout=2)
+                if msg is not None:
+                    t = msg.get_type()
+                    print("[mavlink] msg:", t)
+
                 now = time.time()
 
                 if msg is None:
@@ -209,14 +270,24 @@ def _telemetry_thread():
 
                     if t == "HEARTBEAT":
                         telemetry_state["link"]["lastHeartbeat"] = now
+
                         telemetry_state["armed"] = bool(
                             msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
                         )
+
+                        # ArduPilot encodes flight mode in custom_mode
+                        mode_id = int(getattr(msg, "custom_mode", -1))
+                        telemetry_state["mode_id"] = mode_id if mode_id >= 0 else None
+                        telemetry_state["mode"] = _copter_mode_string(mode_id) if mode_id >= 0 else None
 
                     elif t == "ATTITUDE":
                         telemetry_state["attitude"]["roll"] = float(msg.roll)
                         telemetry_state["attitude"]["pitch"] = float(msg.pitch)
                         telemetry_state["attitude"]["yaw"] = float(msg.yaw)
+
+                    elif t == "MISSION_CURRENT":
+                        # Current mission item (waypoint index)
+                        telemetry_state["mission_current"] = int(msg.seq)    
 
                     elif t == "SYS_STATUS":
                         telemetry_state["battery"]["voltage"] = (
@@ -235,8 +306,7 @@ def _telemetry_thread():
 
                         if abs(lat) > 0.001 and abs(lng) > 0.001:
                             telemetry_state["source"] = "pixhawk"
-                            telemetry_state["currentPosition"]["latitude"] = float(lat)
-                            telemetry_state["currentPosition"]["longitude"] = float(lng)
+                            telemetry_state["currentPosition"] = {"latitude": float(lat), "longitude": float(lng)}
                             telemetry_state["altitude"] = float(alt)
 
                             if now - last_ping_push >= 0.5:
@@ -255,33 +325,21 @@ def _telemetry_thread():
                 telemetry_state["link"]["lastUpdate"] = time.time()
 
                 # Ensure the UI always has *something* to plot
-                telemetry_state["source"] = "default"
-                telemetry_state["currentPosition"]["latitude"] = float(DEFAULT_LAT)
-                telemetry_state["currentPosition"]["longitude"] = float(DEFAULT_LNG)
-                telemetry_state["altitude"] = float(DEFAULT_ALT)
+                telemetry_state["source"] = "Source Not Found"
+                telemetry_state["link"]["connected"] = False
+                telemetry_state["link"]["lastError"] = err
+                telemetry_state["link"]["lastUpdate"] = time.time()
 
-                _ensure_default_ping()
-
-            if SIMULATE_WHEN_DISCONNECTED:
-                now = time.time()
-                lat, lng, alt = _simulate_position()
-                with telemetry_lock:
-                    telemetry_state["source"] = "sim"
-                    telemetry_state["currentPosition"]["latitude"] = float(lat)
-                    telemetry_state["currentPosition"]["longitude"] = float(lng)
-                    telemetry_state["altitude"] = float(alt)
-
-                    if now - last_ping_push >= 0.5:
-                        _append_ping(lat, lng, alt, now)
-                        last_ping_push = now
-
+                # Clear shared connection on error/disconnect
+                with mav_conn_lock:
+                    mav_conn = None
+            
             time.sleep(0.3)
 
 
 @app.route("/telemetry")
 def telemetry():
     with telemetry_lock:
-        _ensure_default_ping()
         return jsonify(telemetry_state)
 
 
@@ -291,6 +349,72 @@ threading.Thread(target=_telemetry_thread, daemon=True).start()
 @app.route("/health")
 def health():
     return "OK"
+
+@app.route("/command/arm", methods=["POST"])
+def command_arm():
+    m = get_mav()
+    if m is None:
+        return jsonify({"ok": False, "error": "No MAVLink connection"}), 503
+    try:
+        m.arducopter_arm()
+        return jsonify({"ok": True, "message": "Arm command sent"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": repr(e)}), 500
+
+
+@app.route("/command/disarm", methods=["POST"])
+def command_disarm():
+    m = get_mav()
+    if m is None:
+        return jsonify({"ok": False, "error": "No MAVLink connection"}), 503
+    try:
+        m.arducopter_disarm()
+        return jsonify({"ok": True, "message": "Disarm command sent"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": repr(e)}), 500
+
+
+@app.route("/command/mode", methods=["POST"])
+def command_mode():
+    m = get_mav()
+    if m is None:
+        return jsonify({"ok": False, "error": "No MAVLink connection"}), 503
+
+    body = request.get_json(silent=True) or {}
+    mode = (body.get("mode") or "").upper().strip()
+
+    try:
+        mapping = m.mode_mapping() or {}
+        if mode not in mapping:
+            return jsonify({
+                "ok": False,
+                "error": f"Unknown mode '{mode}'",
+                "known_modes": sorted(list(mapping.keys()))
+            }), 400
+
+        mode_id = mapping[mode]
+        m.mav.set_mode_send(
+            m.target_system,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+            mode_id
+        )
+        return jsonify({"ok": True, "message": f"Mode command sent: {mode}", "mode_id": int(mode_id)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": repr(e)}), 500
+
+
+@app.route("/command/land", methods=["POST"])
+def command_land():
+    # LAND is just a mode change on ArduCopter
+    request.json = {"mode": "LAND"}
+    return command_mode()
+
+
+@app.route("/command/rtl", methods=["POST"])
+def command_rtl():
+    request.json = {"mode": "RTL"}
+    return command_mode()
+
 
 
 if __name__ == "__main__":
