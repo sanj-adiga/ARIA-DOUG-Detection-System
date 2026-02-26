@@ -23,7 +23,7 @@ In this sprint we integrated a multi-model perception pipeline combining posture
 
 ## Deployment Environment
 Backend: Flask-based Python server exposing REST API endpoints
-Execution: Deployed locally on the ground station (localhost)
+Execution: Deployed locally on the ground station (localhost). Refer to prototypes/drone_dashboard README file for further instructions.
 Networking: Ground station connected directly to the Raspberry Pi network (non-WiFi, closed network)
-Runtime Context: Designed for on-device inference with no cloud dependency in Sprint 2. This deployment configuration prioritizes low latency, reliability, and independence from congested public networks typically found at large events.
+Runtime Context: Designed for on-device inference with no cloud dependency in Sprint 2. This deployment configuration prioritizes low latency, reliability, and independence from congested public networks typically found at large events. 
 
