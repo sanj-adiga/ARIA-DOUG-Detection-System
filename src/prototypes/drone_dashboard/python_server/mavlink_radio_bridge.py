@@ -1,6 +1,6 @@
 import time
 import threading
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -8,6 +8,11 @@ from pydantic import BaseModel
 from serial.tools import list_ports
 from pymavlink import mavutil
 from fastapi.middleware.cors import CORSMiddleware
+
+# map stuff
+import os
+import sqlite3
+from fastapi.responses import Response
 
 app = FastAPI()
 app.add_middleware(
@@ -24,8 +29,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# map tile paths
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MBTILES_PATH = os.path.join(BASE_DIR, "offline.mbtiles")
+MBTILES_ASSUME_TMS = True  # flip to False if tiles look upside down
+
 # Timeout setting for the radio link (heartbeat freshness)
 HEARTBEAT_TIMEOUT_SEC = 3.0
+
 
 # -----------------------------
 # Data models for requests
@@ -41,6 +52,25 @@ class ModeReq(BaseModel):
 
 class TakeoffReq(BaseModel):
     alt: float = 2.0
+
+
+# -----------------------------
+# Mission upload models (match your MissionConfigurator payload)
+# -----------------------------
+class MissionWp(BaseModel):
+    seq: int
+    lat: float
+    lon: float
+    alt: float
+    hold: float = 0
+    acceptanceRadius: float = 0
+    speed: float = 0  # currently not applied
+
+
+class MissionUploadReq(BaseModel):
+    frame: str = "GLOBAL_RELATIVE_ALT"
+    defaultAlt: float = 10
+    waypoints: List[MissionWp]
 
 
 # -----------------------------
@@ -80,7 +110,6 @@ telemetry: Dict[str, Any] = {
     "source": "sik-radio",
     "gpsPings": [],
     "msgCounts": {},
-    # New: see whether MAV_CMD_SET_MESSAGE_INTERVAL (and others) were accepted/denied
     "lastAck": None,
 }
 
@@ -105,7 +134,6 @@ def now_unix() -> float:
 
 
 def ack_result_name(result: int) -> str:
-    # MAV_RESULT enum
     mapping = {
         0: "ACCEPTED",
         1: "TEMPORARILY_REJECTED",
@@ -133,7 +161,6 @@ def set_serial_open(
 
 
 def update_connected_from_heartbeat():
-    """Recompute connected based on lastHeartbeat freshness."""
     t = now_unix()
     with state_lock:
         hb = telemetry["link"]["lastHeartbeat"]
@@ -147,16 +174,15 @@ def update_connected_from_heartbeat():
 
 
 def push_gps_ping(lat: float, lon: float, alt_m: Optional[float]):
-    # Keep a short history
     with state_lock:
         telemetry["gpsPings"].append({
             "id": f"gps-{int(now_unix()*1000)}",
             "latitude": lat,
             "longitude": lon,
-            "timestamp": int(now_unix()),  # seconds since epoch
+            "timestamp": int(now_unix()),
             "altitude": alt_m,
         })
-        telemetry["gpsPings"] = telemetry["gpsPings"][-50:]  # last 50 pings
+        telemetry["gpsPings"] = telemetry["gpsPings"][-50:]
 
 
 def link_watchdog_loop():
@@ -171,11 +197,6 @@ def ensure_connected():
 
 
 def request_message_interval(msg_id: int, rate_hz: float):
-    """
-    Ask the autopilot to send a MAVLink message at a given rate (Hz).
-    Uses MAV_CMD_SET_MESSAGE_INTERVAL.
-    Call this AFTER first heartbeat (when target_system/component are known).
-    """
     if mav is None or target_system is None or target_component is None:
         raise RuntimeError("Cannot request message interval yet (no MAVLink target IDs). Wait for heartbeat first.")
 
@@ -186,17 +207,13 @@ def request_message_interval(msg_id: int, rate_hz: float):
         target_component,
         mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
         0,
-        float(msg_id),        # param1 = message id
-        float(interval_us),   # param2 = interval in microseconds
+        float(msg_id),
+        float(interval_us),
         0, 0, 0, 0, 0
     )
 
 
 def request_data_stream(stream_id: int, rate_hz: int, start_stop: int = 1):
-    """
-    Legacy stream request used heavily by ArduPilot.
-    stream_id: MAV_DATA_STREAM_*
-    """
     if mav is None or target_system is None or target_component is None:
         raise RuntimeError("Cannot request data stream yet (no MAVLink target IDs). Wait for heartbeat first.")
 
@@ -212,7 +229,6 @@ def request_data_stream(stream_id: int, rate_hz: int, start_stop: int = 1):
 def mav_reader_loop():
     global mav, target_system, target_component
     try:
-        # Wait for first heartbeat so we know target IDs
         hb = mav.wait_heartbeat(timeout=10)
         if not hb:
             raise RuntimeError("No heartbeat received (check baud/port and that Pixhawk is powered)")
@@ -220,33 +236,26 @@ def mav_reader_loop():
         target_system = mav.target_system
         target_component = mav.target_component
 
-        # Mark first heartbeat time FIRST
         t0 = now_unix()
         with state_lock:
             telemetry["link"]["lastHeartbeat"] = t0
             telemetry["link"]["lastUpdate"] = t0
         update_connected_from_heartbeat()
 
-        # Request telemetry streams (Mission Planner-like)
-        # We do BOTH:
-        # - MAV_CMD_SET_MESSAGE_INTERVAL (modern)
-        # - REQUEST_DATA_STREAM (legacy ArduPilot)
         try:
             with mav_io_lock:
-                # Per-message intervals
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10)             # 10 Hz
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 1)           # 1 Hz
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT, 2)          # 2 Hz
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5)  # 5 Hz
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 1)      # 1 Hz
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 2)              # 2 Hz (alt fallback)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 1)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT, 2)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 1)
+                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 2)
 
-                # Legacy stream requests (often required on ArduPilot)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_RAW_SENSORS, 2)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_EXTENDED_STATUS, 2)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_RC_CHANNELS, 2)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_POSITION, 5)
-                request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, 10)  # attitude, etc.
+                request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, 10)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_EXTRA2, 2)
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_EXTRA3, 2)
 
@@ -254,7 +263,6 @@ def mav_reader_loop():
             with state_lock:
                 telemetry["link"]["lastError"] = f"Failed to request streams: {e}"
 
-        # Main read loop
         while not stop_event.is_set():
             with mav_io_lock:
                 msg = mav.recv_match(blocking=True, timeout=1)
@@ -264,7 +272,6 @@ def mav_reader_loop():
             mtype = msg.get_type()
             t = now_unix()
 
-            # Debugging: count message types
             with state_lock:
                 telemetry.setdefault("msgCounts", {})
                 telemetry["msgCounts"][mtype] = telemetry["msgCounts"].get(mtype, 0) + 1
@@ -292,7 +299,6 @@ def mav_reader_loop():
                 update_connected_from_heartbeat()
 
             elif mtype == "COMMAND_ACK":
-                # Log last ACK so we can see if message interval requests were denied/unsupported
                 try:
                     with state_lock:
                         telemetry["lastAck"] = {
@@ -328,7 +334,6 @@ def mav_reader_loop():
                 push_gps_ping(lat, lon, alt_m)
 
             elif mtype == "VFR_HUD":
-                # Baro-based altitude fallback
                 with state_lock:
                     telemetry["altitude"] = float(msg.alt)
 
@@ -340,7 +345,6 @@ def mav_reader_loop():
                     telemetry["battery"]["current"] = c
 
             elif mtype == "BATTERY_STATUS":
-                # Some builds use BATTERY_STATUS instead of SYS_STATUS for voltage/current
                 try:
                     v = None
                     if hasattr(msg, "voltages") and msg.voltages and msg.voltages[0] != 0xFFFF:
@@ -388,7 +392,6 @@ def send_command_long(cmd: int, p1=0, p2=0, p3=0, p4=0, p5=0, p6=0, p7=0, timeou
         float(p1), float(p2), float(p3), float(p4), float(p5), float(p6), float(p7)
     )
 
-    # Wait for ACK (best effort). Uses mav_io_lock so it doesn't race the reader thread.
     t0 = time.time()
     while time.time() - t0 < timeout:
         with mav_io_lock:
@@ -400,9 +403,6 @@ def send_command_long(cmd: int, p1=0, p2=0, p3=0, p4=0, p5=0, p6=0, p7=0, timeou
     return None
 
 
-# -----------------------------
-# NEW: robust mode set (matches your Flask/RPi implementation)
-# -----------------------------
 def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, Any]:
     ensure_connected()
     mode = (mode or "").upper().strip()
@@ -419,7 +419,6 @@ def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, An
 
     mode_id = int(mapping[mode])
 
-    # Correct ArduPilot mode set call:
     with mav_io_lock:
         mav.mav.set_mode_send(
             target_system,
@@ -427,7 +426,6 @@ def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, An
             mode_id
         )
 
-        # Optional: confirm by observing HEARTBEAT mode string flip
         t0 = time.time()
         while time.time() - t0 < confirm_timeout_sec:
             hb = mav.recv_match(type="HEARTBEAT", blocking=True, timeout=0.3)
@@ -440,6 +438,226 @@ def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, An
                     pass
 
     return {"ok": True, "mode": mode, "mode_id": mode_id, "confirmed": False}
+
+
+# =============================
+# Mission upload helpers
+# =============================
+def _flush_mission_msgs(max_reads: int = 300):
+    """
+    Drain stale mission-protocol messages from RX buffer so a new upload starts clean.
+    """
+    if mav is None:
+        return
+    for _ in range(max_reads):
+        msg = mav.recv_match(
+            type=[
+                "MISSION_REQUEST_INT", "MISSION_REQUEST",
+                "MISSION_ACK",
+                "MISSION_COUNT",
+                "MISSION_ITEM_INT", "MISSION_ITEM",
+                "MISSION_CURRENT",
+            ],
+            blocking=False
+        )
+        if msg is None:
+            break
+
+
+def _mission_frame_from_string(frame: str) -> int:
+    f = (frame or "").upper().strip()
+    if f in ("GLOBAL_RELATIVE_ALT", "MAV_FRAME_GLOBAL_RELATIVE_ALT"):
+        return int(mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT)
+    if f in ("GLOBAL", "MAV_FRAME_GLOBAL"):
+        return int(mavutil.mavlink.MAV_FRAME_GLOBAL)
+    return int(mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT)
+
+
+def _wait_for_mission_ack(timeout_s: float = 5.0) -> Optional[Any]:
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        msg = mav.recv_match(type="MISSION_ACK", blocking=True, timeout=0.5)
+        if msg:
+            return msg
+    return None
+
+
+# NEW: prepend a START waypoint at current drone GPS and re-seq everything 0..N
+def _prepend_start_and_reseq(req: MissionUploadReq) -> MissionUploadReq:
+    """
+    Add a START waypoint at currentPosition as seq 0, then make user WPs seq 1..N (preserving order).
+    If we don't have a valid GPS position yet, return req unchanged.
+    """
+    with state_lock:
+        pos = telemetry.get("currentPosition")
+
+    if not pos or pos.get("latitude") is None or pos.get("longitude") is None:
+        return req
+
+    start_lat = float(pos["latitude"])
+    start_lon = float(pos["longitude"])
+
+    # Guard against bogus (0,0)
+    if abs(start_lat) < 0.0001 and abs(start_lon) < 0.0001:
+        return req
+
+    start_alt = float(req.defaultAlt)
+
+    start_wp = MissionWp(
+        seq=0,
+        lat=start_lat,
+        lon=start_lon,
+        alt=start_alt,
+        hold=0,
+        acceptanceRadius=0,
+        speed=0,
+    )
+
+    resequenced = [start_wp]
+    for i, w in enumerate(req.waypoints, start=1):
+        resequenced.append(MissionWp(
+            seq=i,
+            lat=float(w.lat),
+            lon=float(w.lon),
+            alt=float(w.alt),
+            hold=float(w.hold),
+            acceptanceRadius=float(w.acceptanceRadius),
+            speed=float(w.speed),
+        ))
+
+    return MissionUploadReq(frame=req.frame, defaultAlt=req.defaultAlt, waypoints=resequenced)
+
+
+def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) -> Dict[str, Any]:
+    """
+    Robust ArduPilot mission upload handshake:
+      - MISSION_CLEAR_ALL
+      - MISSION_COUNT
+      - respond to MISSION_REQUEST_INT / MISSION_REQUEST with MISSION_ITEM_INT
+      - wait MISSION_ACK
+    """
+    ensure_connected()
+
+    if not req.waypoints:
+        raise HTTPException(status_code=400, detail="No waypoints provided")
+
+    frame_id = _mission_frame_from_string(req.frame)
+
+    # IMPORTANT: ignore client-provided seq and upload by list order (0..count-1)
+    wps = list(req.waypoints)
+    count = len(wps)
+    items_by_seq = {i: wps[i] for i in range(count)}
+
+    requested = set()
+    sent = set()
+
+    with mav_io_lock:
+        _flush_mission_msgs()
+
+        mav.mav.mission_clear_all_send(target_system, target_component)
+        _wait_for_mission_ack(timeout_s=2.0)
+        _flush_mission_msgs()
+
+        mav.mav.mission_count_send(target_system, target_component, count)
+
+        t_start = time.time()
+
+        while len(sent) < count:
+            if time.time() - t_start > timeout_s:
+                missing = sorted(set(range(count)) - sent)
+                raise HTTPException(
+                    status_code=504,
+                    detail={
+                        "error": "Mission upload timed out",
+                        "count": count,
+                        "sent": sorted(list(sent)),
+                        "missing": missing,
+                        "requested": sorted(list(requested)),
+                    },
+                )
+
+            msg = mav.recv_match(
+                type=["MISSION_REQUEST_INT", "MISSION_REQUEST", "MISSION_ACK"],
+                blocking=True,
+                timeout=1.0,
+            )
+
+            if msg is None:
+                continue
+
+            mtype = msg.get_type()
+
+            if mtype == "MISSION_ACK":
+                if len(sent) < count:
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "error": "Got MISSION_ACK before all items were sent",
+                            "count": count,
+                            "sent": sorted(list(sent)),
+                            "ack_type": int(getattr(msg, "type", -1)),
+                        },
+                    )
+                return {"ok": True, "count": count, "sent": count, "ack_type": int(getattr(msg, "type", -1))}
+
+            seq = int(getattr(msg, "seq", -1))
+            requested.add(seq)
+
+            if seq < 0 or seq >= count:
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "FC requested out-of-range mission seq",
+                        "seq": seq,
+                        "count": count,
+                    },
+                )
+
+            wp = items_by_seq.get(seq)
+            if wp is None:
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "error": "No mission item provided for requested seq",
+                        "seq": seq,
+                    },
+                )
+
+            x = int(float(wp.lat) * 1e7)
+            y = int(float(wp.lon) * 1e7)
+            z = float(wp.alt)
+
+            mav.mav.mission_item_int_send(
+                target_system,
+                target_component,
+                int(seq),
+                int(frame_id),
+                int(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT),
+                0,  # current
+                1,  # autocontinue
+                float(wp.hold),
+                float(wp.acceptanceRadius),
+                0.0,
+                0.0,  # yaw
+                x,
+                y,
+                z,
+            )
+
+            sent.add(seq)
+
+        ack = _wait_for_mission_ack(timeout_s=5.0)
+        if ack is None:
+            raise HTTPException(
+                status_code=504,
+                detail={
+                    "error": "Mission upload finished sending items but no MISSION_ACK received",
+                    "count": count,
+                    "sent": sorted(list(sent)),
+                },
+            )
+
+        return {"ok": True, "count": count, "sent": count, "ack_type": int(getattr(ack, "type", -1))}
 
 
 # -----------------------------
@@ -486,7 +704,6 @@ def connect(req: ConnectReq):
         watchdog_thread = threading.Thread(target=link_watchdog_loop, daemon=True)
         watchdog_thread.start()
 
-        # Wait briefly for heartbeat to confirm Pixhawk is actually reachable
         t0 = time.time()
         while time.time() - t0 < 10.0:
             with state_lock:
@@ -558,7 +775,6 @@ def disarm():
 
 @app.post("/command/mode")
 def set_mode(req: ModeReq):
-    # Use robust mode setter (matches your Flask/RPi implementation + optional confirmation)
     return set_copter_mode(req.mode)
 
 
@@ -576,7 +792,6 @@ def land():
 
 @app.post("/command/rtl")
 def rtl():
-    # Keep for backward compatibility; but route through set_copter_mode for consistency
     return set_copter_mode("RTL")
 
 
@@ -594,3 +809,69 @@ def list_modes():
         return {"ok": True, "modes": sorted(list((mav.mode_mapping() or {}).keys()))}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/tiles/{z}/{x}/{y}.png")
+def tiles(z: int, x: int, y: int):
+    if not os.path.exists(MBTILES_PATH):
+        raise HTTPException(status_code=500, detail=f"MBTiles not found at {MBTILES_PATH}")
+
+    tile_y = (2**z - 1) - y if MBTILES_ASSUME_TMS else y
+
+    con = sqlite3.connect(MBTILES_PATH)
+    cur = con.cursor()
+    cur.execute(
+        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+        (z, x, tile_y),
+    )
+    row = cur.fetchone()
+    con.close()
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Tile not found")
+
+    data = row[0]
+
+    if len(data) >= 2 and data[0] == 0xFF and data[1] == 0xD8:
+        return Response(content=data, media_type="image/jpeg")
+    return Response(content=data, media_type="image/png")
+
+
+# auto mission endpoints
+@app.post("/mission/upload")
+def mission_upload(req: MissionUploadReq):
+    # NEW: add START at current drone position and re-seq everything so seq=0 is expendable
+    req2 = _prepend_start_and_reseq(req)
+    out = _upload_mission_ardupilot(req2)
+    return out
+
+
+@app.post("/mission/clear")
+def mission_clear():
+    ensure_connected()
+    with mav_io_lock:
+        mav.mav.mission_clear_all_send(target_system, target_component)
+        ack = _wait_for_mission_ack(timeout_s=3.0)
+    return {"ok": True, "ack": bool(ack)}
+
+
+@app.post("/mission/start")
+def mission_start():
+    ensure_connected()
+
+    with mav_io_lock:
+        mav.mav.command_long_send(
+            target_system,
+            target_component,
+            mavutil.mavlink.MAV_CMD_DO_SET_MISSION_CURRENT,
+            0,
+            0,  # param1 = mission index
+            0, 0, 0, 0, 0, 0,
+        )
+
+    return set_copter_mode("AUTO")
+
+
+@app.post("/mission/pause")
+def mission_pause():
+    return set_copter_mode("LOITER")

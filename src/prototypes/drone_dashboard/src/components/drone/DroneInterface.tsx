@@ -72,7 +72,7 @@ const COMMAND_BASE_URL = "http://localhost:8765";
 const TELEMETRY_URL = "http://localhost:8765/telemetry";
 
 // Keep tiles pointed at Pi (offline tiles server)
-const TILE_URL = "http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png";
+const TILE_URL = "http://localhost:8765/tiles/{z}/{x}/{y}.png";
 
 const SMS_TO_NUMBER = "TBA";
 
