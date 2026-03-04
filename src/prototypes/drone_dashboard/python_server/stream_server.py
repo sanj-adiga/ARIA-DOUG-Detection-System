@@ -1,5 +1,6 @@
 import argparse
 import collections
+import json
 import math
 import os
 import time
@@ -20,6 +21,10 @@ latest_boxes = None
 raw_lock = threading.Lock()
 boxes_lock = threading.Lock()
 running = True
+
+# Latest detection data exposed via /detections
+latest_detections = {}
+detections_lock = threading.Lock()
 
 # how many clients are connected (so we can idle when nobody watches)
 clients = {"raw": 0, "boxes": 0}
@@ -407,6 +412,26 @@ def pose_loop():
         with boxes_lock:
             latest_boxes = annotated
 
+        # Publish detection data for /detections endpoint
+        persons = []
+        if r.boxes is not None and len(r.boxes) > 0:
+            for (x1, y1, x2, y2), det_c, tid in zip(boxes, confs, ids):
+                if tid is None:
+                    continue
+                st = track_states.get(tid)
+                persons.append({
+                    "id": int(tid),
+                    "label": st.label if st else "ACTIVE",
+                    "confidence": round(float(det_c), 3),
+                })
+        with detections_lock:
+            latest_detections.update({
+                "persons": persons,
+                "counts": dict(state_counts),
+                "total": people_count,
+                "timestamp": time.time(),
+            })
+
 
 def get_frame(which: str):
     if which == "raw":
@@ -469,6 +494,19 @@ def cam_boxes():
     return Response(mjpeg_stream("boxes"),
                     mimetype="multipart/x-mixed-replace; boundary=frame")
 
+
+
+@app.route("/detections")
+@app.route("/detections/")
+def detections():
+    with detections_lock:
+        data = dict(latest_detections)
+    resp = Response(
+        json.dumps(data),
+        mimetype="application/json",
+    )
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
 
 
 PAGE = """

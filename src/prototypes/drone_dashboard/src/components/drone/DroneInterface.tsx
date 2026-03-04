@@ -5,6 +5,7 @@ import OfflineDroneMap from "./OfflineDroneMap";
 import MissionConfigurator from "./MissionConfigurator";
 import { Button } from "@/components/ui/button";
 import { Radio } from "lucide-react";
+import { useFallenAlerts } from "@/hooks/useFallenAlerts";
 
 interface GpsPing {
   id: string;
@@ -123,6 +124,8 @@ const DroneInterface: React.FC = () => {
   const [commandFlash, setCommandFlash] = useState<Record<string, FlashState>>(
     {}
   );
+
+  const { alerts: fallenAlerts, clearAlerts } = useFallenAlerts(cameraMode === "boxes");
 
   // Derived radio state from telemetry
   const radioSerialOpen = telemetry?.link?.serialOpen === true;
@@ -420,9 +423,9 @@ const DroneInterface: React.FC = () => {
   }, [manualMarkers, gpsPings]);
 
   return (
-    <div className="relative h-screen w-screen bg-background overflow-hidden">
+    <div className="flex flex-col h-screen w-screen bg-background overflow-hidden">
       {/* Top header/status bar */}
-      <div className="pointer-events-auto absolute top-0 left-0 right-0 p-3 sm:p-4 z-20">
+      <div className="pointer-events-auto shrink-0 p-3 sm:p-4 z-20">
         <div className="flex items-center justify-between gap-3">
           {/* LEFT: title */}
           <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-3 w-fit shrink-0">
@@ -448,7 +451,7 @@ const DroneInterface: React.FC = () => {
           </div>
 
           {/* RIGHT: buttons */}
-          <div className="flex items-center gap-2 flex-nowrap whitespace-nowrap overflow-x-auto max-w-[70vw]">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setMissionOpen(true)}
@@ -521,7 +524,7 @@ const DroneInterface: React.FC = () => {
             <button
               type="button"
               onClick={dropMarker}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase shrink-0"
+              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
             >
               Drop Marker
             </button>
@@ -529,14 +532,14 @@ const DroneInterface: React.FC = () => {
             <button
               type="button"
               onClick={copyCoords}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase shrink-0"
+              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
             >
               Copy Coords
             </button>
 
             <a
               href={smsHref}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase inline-flex items-center shrink-0"
+              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase inline-flex items-center"
             >
               SMS Coords
             </a>
@@ -546,7 +549,7 @@ const DroneInterface: React.FC = () => {
               onClick={() =>
                 setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))
               }
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 flex items-center gap-3 select-none shrink-0"
+              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 flex items-center gap-3 select-none"
               aria-pressed={cameraMode === "boxes"}
             >
               <span className="text-xs sm:text-sm tracking-wider uppercase text-foreground/90">
@@ -583,7 +586,7 @@ const DroneInterface: React.FC = () => {
       </div>
 
       {/* Main layout */}
-      <div className="h-full w-full pt-[64px] sm:pt-[72px] p-3 sm:p-4">
+      <div className="flex-1 min-h-0 p-3 sm:p-4">
         <div className="h-full w-full flex gap-4">
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-3 pointer-events-auto">
@@ -650,21 +653,11 @@ const DroneInterface: React.FC = () => {
           <div className="flex-1 pointer-events-auto">
             <div className="h-full w-full grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-3">
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden h-[min(42vh,360px)] min-h-[220px] p-3">
-                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
-                    Crowd Density
-                  </div>
-                  <div className="h-[calc(100%-1.5rem)]">
-                    <CrowdDensitySlideshow />
-                  </div>
-                </div>
-
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[220px] p-3">
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-3">
                   <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
                     Commands
                   </div>
 
-                  {/* UPDATED: use shared Button + hover/click feedback */}
                   <div className="grid grid-cols-2 gap-2">
                     {commandButtons.map((label) => {
                       const busy = commandBusy[label] === true;
@@ -678,12 +671,9 @@ const DroneInterface: React.FC = () => {
                           disabled={!radioConnected || busy}
                           className={[
                             "w-full tracking-widest uppercase hud-border",
-                            // make it feel more “clickable”
                             "transition-all duration-150 active:scale-[0.98] hover:-translate-y-[1px]",
-                            // feedback rings
                             flash === "ok" ? "ring-2 ring-green-400/70" : "",
                             flash === "err" ? "ring-2 ring-red-400/70" : "",
-                            // if disconnected
                             !radioConnected ? "opacity-50 cursor-not-allowed" : "",
                           ].join(" ")}
                           onClick={() => runCommand(label)}
@@ -705,33 +695,73 @@ const DroneInterface: React.FC = () => {
                     Commands are enabled only when heartbeat is connected.
                   </div>
                 </div>
+
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-3">
+                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
+                    Crowd Density
+                  </div>
+                  <div className="h-[calc(100%-1.5rem)]">
+                    <CrowdDensitySlideshow />
+                  </div>
+                </div>
               </div>
 
-              <div className="flex flex-col">
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden h-[80%] min-h-[320px] p-3">
-                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
-                    Alert Logs
+              <div className="flex flex-col gap-3">
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[320px] p-3 flex flex-col">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs tracking-widest uppercase text-muted-foreground">
+                        Alert Logs
+                      </span>
+                      {fallenAlerts.length > 0 && (
+                        <span className="bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 leading-none">
+                          {fallenAlerts.length}
+                        </span>
+                      )}
+                    </div>
+                    {fallenAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearAlerts}
+                        className="text-[10px] tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
 
-                  <div className="space-y-2 text-sm overflow-auto max-h-full pr-1">
-                    {Array.from({ length: 10 }).map((_, i) => (
-                      <div key={i} className="rounded-lg bg-background/40 p-2 hud-border">
-                        <div className="flex justify-between text-[11px] text-muted-foreground">
-                          <span>2026-02-12 16:2{i}</span>
-                          <span className="text-yellow-400">WARNING</span>
+                  <div className="space-y-2 text-sm overflow-auto flex-1 pr-1">
+                    {fallenAlerts.length > 0 ? (
+                      fallenAlerts.map((a) => (
+                        <div
+                          key={a.id}
+                          className="rounded-lg bg-red-900/30 border border-red-500/40 p-2"
+                        >
+                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                            <span>
+                              {a.timestamp.toLocaleTimeString()}
+                            </span>
+                            <span className="text-red-400 font-semibold">CRITICAL</span>
+                          </div>
+                          <div className="mt-1 text-foreground/90">
+                            Person #{a.personId} fallen — conf {(a.confidence * 100).toFixed(0)}%
+                          </div>
                         </div>
-                        <div className="mt-1 text-foreground/90">
-                          Placeholder alert message #{i + 1}
-                        </div>
+                      ))
+                    ) : (
+                      <div className="text-[11px] text-muted-foreground text-center pt-8">
+                        {cameraMode === "boxes"
+                          ? "Monitoring... No fallen persons detected."
+                          : "Enable ML Boxes to activate fall detection."}
                       </div>
-                    ))}
+                    )}
                   </div>
                 </div>
 
                 <img
                   src="/capstone-logo.png"
                   alt="Capstone Logo"
-                  className="absolute bottom-3 right-3 w-[120px] h-auto object-contain"
+                  className="shrink-0 self-end w-[120px] h-auto object-contain"
                 />
               </div>
             </div>
