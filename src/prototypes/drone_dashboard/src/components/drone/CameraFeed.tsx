@@ -7,8 +7,8 @@ type StateCounts = {
 };
 
 const RAW_URL = "http://10.42.0.1:8889/cam";
-const MJPEG_URL = "http://10.42.0.83:8890/cam_boxes/";
-const DETECTIONS_URL = "http://10.42.0.83:8890/detections/";
+const MJPEG_URL = "http://localhost:8890/cam_boxes/";
+const DETECTIONS_URL = "http://localhost:8890/detections/";
 const POLL_INTERVAL_MS = 1000;
 
 const LABEL_COLOR: Record<string, string> = {
