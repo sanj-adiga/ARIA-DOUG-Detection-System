@@ -3,8 +3,9 @@ import CameraFeed from "./CameraFeed";
 import CrowdDensitySlideshow from "./CrowdDensitySlideshow";
 import OfflineDroneMap from "./OfflineDroneMap";
 import MissionConfigurator from "./MissionConfigurator";
+import QRCodeModal from "./QRCodeModal";
 import { Button } from "@/components/ui/button";
-import { Radio } from "lucide-react";
+import { Radio, QrCode } from "lucide-react";
 import { useFallenAlerts } from "@/hooks/useFallenAlerts";
 
 interface GpsPing {
@@ -125,7 +126,13 @@ const DroneInterface: React.FC = () => {
     {}
   );
 
-  const { alerts: fallenAlerts, clearAlerts } = useFallenAlerts(cameraMode === "boxes");
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [selectedAlertForQr, setSelectedAlertForQr] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+
+  const { alerts: fallenAlerts, clearAlerts } = useFallenAlerts(cameraMode === "boxes", currentPosition);
 
   // Derived radio state from telemetry
   const radioSerialOpen = telemetry?.link?.serialOpen === true;
@@ -425,15 +432,22 @@ const DroneInterface: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen bg-background overflow-hidden">
       {/* Top header/status bar */}
-      <div className="pointer-events-auto shrink-0 p-3 sm:p-4 z-20">
-        <div className="flex items-center justify-between gap-3">
+      <div className="pointer-events-auto shrink-0 p-1.5 sm:p-2 z-20">
+        <div className="flex items-center justify-start gap-3">
+          {/* Logo */}
+          <img
+            src="/red_hot_compile_peppers_teal_logo.png"
+            alt="Red Hot Compile Peppers Logo"
+            className="w-20 h-20 object-contain"
+          />
+
           {/* LEFT: title */}
-          <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-3 w-fit shrink-0">
-            <h1 className="font-display text-lg sm:text-2xl text-primary glow-text tracking-wider">
+          <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-5 py-2.5 w-fit shrink-0">
+            <h1 className="font-display text-2xl sm:text-3xl text-primary glow-text tracking-wider">
               A.R.I.A. and D.O.U.G.
             </h1>
             {/* small status under title */}
-            <div className="mt-1 text-[11px] flex gap-2 items-center">
+            <div className="mt-0.5 text-[10px] flex gap-2 items-center">
               <span className="text-muted-foreground">Radio:</span>
               <span className={linkClass}>{linkText}</span>
               <span className="text-muted-foreground">
@@ -449,152 +463,55 @@ const DroneInterface: React.FC = () => {
               )}
             </div>
           </div>
-
-          {/* RIGHT: buttons */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setMissionOpen(true)}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
-            >
-              Configure Mission
-            </button>
-
-            <button
-              type="button"
-              onClick={() => refreshPorts().catch((e) => alert(e.message))}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
-            >
-              Refresh Ports
-            </button>
-
-            <select
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-3 py-2.5 text-xs sm:text-sm"
-              value={selectedPort}
-              onChange={(e) => setSelectedPort(e.target.value)}
-              disabled={radioSerialOpen}
-              title={radioSerialOpen ? "Disconnect to change port" : "Select COM port"}
-            >
-              <option value="" disabled>
-                Select COM
-              </option>
-              {ports.map((p) => (
-                <option key={p.path} value={p.path}>
-                  {p.path}
-                  {p.manufacturer ? ` (${p.manufacturer})` : ""}
-                </option>
-              ))}
-            </select>
-
-            <select
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-3 py-2.5 text-xs sm:text-sm"
-              value={baud}
-              onChange={(e) => setBaud(Number(e.target.value))}
-              disabled={radioSerialOpen}
-              title={radioSerialOpen ? "Disconnect to change baud" : "Select baud"}
-            >
-              {[57600, 115200].map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={() => connectRadio().catch((e) => alert(e.message))}
-              disabled={radioSerialOpen}
-              className={`bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase inline-flex items-center gap-2 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
-                }`}
-            >
-              <Radio size={16} />
-              Connect Radio
-            </button>
-
-            <button
-              type="button"
-              onClick={() => disconnectRadio().catch((e) => alert(e.message))}
-              disabled={!radioSerialOpen}
-              className={`bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
-                }`}
-            >
-              Disconnect
-            </button>
-
-            <button
-              type="button"
-              onClick={dropMarker}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
-            >
-              Drop Marker
-            </button>
-
-            <button
-              type="button"
-              onClick={copyCoords}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase"
-            >
-              Copy Coords
-            </button>
-
-            <a
-              href={smsHref}
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 text-xs sm:text-sm tracking-wider uppercase inline-flex items-center"
-            >
-              SMS Coords
-            </a>
-
-            <button
-              type="button"
-              onClick={() =>
-                setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))
-              }
-              className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2.5 flex items-center gap-3 select-none"
-              aria-pressed={cameraMode === "boxes"}
-            >
-              <span className="text-xs sm:text-sm tracking-wider uppercase text-foreground/90">
-                ML Boxes
-              </span>
-
-              <span
-                className={[
-                  "relative inline-flex h-7 w-14 items-center rounded-full transition-colors",
-                  cameraMode === "boxes" ? "bg-primary/80" : "bg-muted/60",
-                ].join(" ")}
-              >
-                <span
-                  className={[
-                    "inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform",
-                    cameraMode === "boxes" ? "translate-x-7" : "translate-x-1",
-                  ].join(" ")}
-                />
-              </span>
-
-              <span className="text-[11px] sm:text-xs font-semibold tracking-widest uppercase text-muted-foreground">
-                {cameraMode === "boxes" ? "ON" : "OFF"}
-              </span>
-            </button>
-          </div>
         </div>
 
         {/* Error banner */}
         {lastErr && (
-          <div className="mt-2 bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2 text-xs text-red-300">
+          <div className="mt-1 bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2 text-xs text-red-300">
             <span className="font-semibold">Radio Error:</span> {lastErr}
           </div>
         )}
       </div>
 
       {/* Main layout */}
-      <div className="flex-1 min-h-0 p-3 sm:p-4">
-        <div className="h-full w-full flex gap-4">
+      <div className="flex-1 min-h-0 p-2 sm:p-3">
+        <div className="h-full w-full flex gap-3">
           {/* LEFT COLUMN */}
-          <div className="flex flex-col gap-3 pointer-events-auto">
-            <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-[min(55vw,830px)] h-[min(55vh,480px)] min-w-[380px] min-h-[255px]">
+          <div className="flex flex-col gap-2 pointer-events-auto relative">
+            <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-[min(55vw,830px)] h-[min(55vh,480px)] min-w-[380px] min-h-[255px] relative">
               <CameraFeed className="w-full h-full" mode={cameraMode} />
+
+              {/* ML Button Overlay */}
+              <button
+                type="button"
+                onClick={() =>
+                  setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))
+                }
+                className="absolute top-2 right-2 bg-card/80 backdrop-blur-sm rounded-lg hud-border px-3 py-1.5 flex items-center gap-2 select-none z-10 hover:bg-card transition-colors"
+                aria-pressed={cameraMode === "boxes"}
+                title="Toggle ML Boxes"
+              >
+                <span className="text-xs tracking-wide uppercase text-foreground/90">
+                  ML
+                </span>
+
+                <span
+                  className={[
+                    "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
+                    cameraMode === "boxes" ? "bg-primary/80" : "bg-muted/60",
+                  ].join(" ")}
+                >
+                  <span
+                    className={[
+                      "inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform",
+                      cameraMode === "boxes" ? "translate-x-6" : "translate-x-0.5",
+                    ].join(" ")}
+                  />
+                </span>
+              </button>
             </div>
 
-            <div className="flex gap-3">
+            <div className="flex gap-2">
               <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px]">
                 <OfflineDroneMap
                   currentPosition={currentPosition}
@@ -604,12 +521,75 @@ const DroneInterface: React.FC = () => {
                 />
               </div>
 
-              <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px] p-3">
-                <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
-                  Telemetry
+              <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px] p-2 flex flex-col">
+                <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
+                  Telemetry & Radio
                 </div>
 
-                <div className="space-y-2 text-sm">
+                {/* Radio Controls */}
+                <div className="space-y-1 text-[10px] mb-2 pb-2 border-b border-muted/30">
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => refreshPorts().catch((e) => alert(e.message))}
+                      className="bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1"
+                    >
+                      Refresh
+                    </button>
+                    <select
+                      className="bg-card/60 backdrop-blur-sm rounded px-1.5 py-1 hud-border text-[9px] flex-1"
+                      value={selectedPort}
+                      onChange={(e) => setSelectedPort(e.target.value)}
+                      disabled={radioSerialOpen}
+                    >
+                      <option value="" disabled>
+                        Port
+                      </option>
+                      {ports.map((p) => (
+                        <option key={p.path} value={p.path}>
+                          {p.path}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="bg-card/60 backdrop-blur-sm rounded px-1.5 py-1 hud-border text-[9px] flex-1"
+                      value={baud}
+                      onChange={(e) => setBaud(Number(e.target.value))}
+                      disabled={radioSerialOpen}
+                    >
+                      {[57600, 115200].map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => connectRadio().catch((e) => alert(e.message))}
+                      disabled={radioSerialOpen}
+                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 inline-flex items-center justify-center gap-1 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
+                        }`}
+                    >
+                      <Radio size={10} />
+                      Conn
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => disconnectRadio().catch((e) => alert(e.message))}
+                      disabled={!radioSerialOpen}
+                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
+                        }`}
+                    >
+                      Disc
+                    </button>
+                  </div>
+                </div>
+
+                {/* Telemetry Data */}
+                <div className="space-y-1 text-[11px] overflow-y-auto flex-1">
                   <Row label="Source" value={telemetry?.source ?? "—"} />
                   <Row label="Link" value={linkText} valueClassName={linkClass} />
                   <Row
@@ -651,14 +631,14 @@ const DroneInterface: React.FC = () => {
 
           {/* RIGHT SIDE */}
           <div className="flex-1 pointer-events-auto">
-            <div className="h-full w-full grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-3">
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-3">
-                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
+            <div className="h-full w-full grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-2">
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-2">
+                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Commands
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-1">
                     {commandButtons.map((label) => {
                       const busy = commandBusy[label] === true;
                       const flash = commandFlash[label] ?? null;
@@ -670,7 +650,7 @@ const DroneInterface: React.FC = () => {
                           size="sm"
                           disabled={!radioConnected || busy}
                           className={[
-                            "w-full tracking-widest uppercase hud-border",
+                            "w-full tracking-widest uppercase hud-border text-xs",
                             "transition-all duration-150 active:scale-[0.98] hover:-translate-y-[1px]",
                             flash === "ok" ? "ring-2 ring-green-400/70" : "",
                             flash === "err" ? "ring-2 ring-red-400/70" : "",
@@ -691,13 +671,13 @@ const DroneInterface: React.FC = () => {
                     })}
                   </div>
 
-                  <div className="mt-3 text-[11px] text-muted-foreground">
+                  <div className="mt-2 text-[10px] text-muted-foreground">
                     Commands are enabled only when heartbeat is connected.
                   </div>
                 </div>
 
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-3">
-                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[240px] p-2">
+                  <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Crowd Density
                   </div>
                   <div className="h-[calc(100%-1.5rem)]">
@@ -706,8 +686,17 @@ const DroneInterface: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-3">
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[320px] p-3 flex flex-col">
+              <div className="flex flex-col gap-2">
+                <Button
+                  onClick={() => setMissionOpen(true)}
+                  variant="default"
+                  size="lg"
+                  className="w-full tracking-widest uppercase hud-border text-sm font-semibold"
+                >
+                  Configure Mission
+                </Button>
+
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-2 flex flex-col">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs tracking-widest uppercase text-muted-foreground">
@@ -737,13 +726,30 @@ const DroneInterface: React.FC = () => {
                           key={a.id}
                           className="rounded-lg bg-red-900/30 border border-red-500/40 p-2"
                         >
-                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                          <div className="flex justify-between items-start text-[11px] text-muted-foreground mb-1">
                             <span>
                               {a.timestamp.toLocaleTimeString()}
                             </span>
-                            <span className="text-red-400 font-semibold">CRITICAL</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-red-400 font-semibold">CRITICAL</span>
+                              {a.latitude !== undefined && a.longitude !== undefined && (
+                                <button
+                                  onClick={() => {
+                                    setSelectedAlertForQr({
+                                      latitude: a.latitude!,
+                                      longitude: a.longitude!,
+                                    });
+                                    setQrModalOpen(true);
+                                  }}
+                                  className="p-1 rounded hover:bg-red-500/20 transition-colors"
+                                  title="Share location via QR code"
+                                >
+                                  <QrCode className="w-3 h-3 text-red-400" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="mt-1 text-foreground/90">
+                          <div className="text-foreground/90">
                             Person #{a.personId} fallen — conf {(a.confidence * 100).toFixed(0)}%
                           </div>
                         </div>
@@ -757,12 +763,6 @@ const DroneInterface: React.FC = () => {
                     )}
                   </div>
                 </div>
-
-                <img
-                  src="/capstone-logo.png"
-                  alt="Capstone Logo"
-                  className="shrink-0 self-end w-[120px] h-auto object-contain"
-                />
               </div>
             </div>
           </div>
@@ -777,6 +777,15 @@ const DroneInterface: React.FC = () => {
         defaultAlt={10}
         apiBaseUrl={COMMAND_BASE_URL}
       />
+
+      {selectedAlertForQr && (
+        <QRCodeModal
+          isOpen={qrModalOpen}
+          onClose={() => setQrModalOpen(false)}
+          latitude={selectedAlertForQr.latitude}
+          longitude={selectedAlertForQr.longitude}
+        />
+      )}
     </div>
   );
 };

@@ -9,10 +9,21 @@ export interface FallenAlert {
   personId: number;
   timestamp: Date;
   confidence: number;
+  latitude?: number;
+  longitude?: number;
 }
 
-export function useFallenAlerts(enabled: boolean) {
-  const [alerts, setAlerts] = useState<FallenAlert[]>([]);
+export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: number; longitude: number }) {
+  const [alerts, setAlerts] = useState<FallenAlert[]>([
+    {
+      id: "test-alert-1",
+      personId: 5,
+      timestamp: new Date(Date.now() - 30000),
+      confidence: 0.92,
+      latitude: 43.00915,
+      longitude: -81.27445,
+    },
+  ]);
 
   // Track when each person first entered FALLEN state
   const fallenSince = useRef<Map<number, number>>(new Map());
@@ -62,6 +73,8 @@ export function useFallenAlerts(enabled: boolean) {
                   personId: p.id,
                   timestamp: new Date(),
                   confidence: p.confidence,
+                  latitude: currentPosition?.latitude,
+                  longitude: currentPosition?.longitude,
                 },
                 ...prev,
               ]);
@@ -87,7 +100,7 @@ export function useFallenAlerts(enabled: boolean) {
       alive = false;
       clearInterval(interval);
     };
-  }, [enabled]);
+  }, [enabled, currentPosition]);
 
   return { alerts, clearAlerts };
 }
