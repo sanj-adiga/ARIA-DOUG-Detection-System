@@ -10,7 +10,7 @@ from ultralytics import YOLO
 # ─────────────────────────────────────────────
 # Config
 # ─────────────────────────────────────────────
-DETECTION_WEIGHTS = "models/stage1/best-4.pt"
+DETECTION_WEIGHTS = "best-4.pt"
 POSE_WEIGHTS      = "yolo11s-pose.pt"          # auto-downloads on first run
 VIDEO_SOURCE      = int(os.environ.get("VIDEO_SOURCE", 0))
 

@@ -30,7 +30,27 @@ coverage
 
 # Bower dependency directory (https://bower.io/)
 bower_components
+# VisDrone dataset
+VisDrone/
+visdrone/
+*.zip
+*.tar.gz
 
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE files
+src/backend/venv
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local files
+local/
+temp/
+tmp/
 # node-waf configuration
 .lock-wscript
 

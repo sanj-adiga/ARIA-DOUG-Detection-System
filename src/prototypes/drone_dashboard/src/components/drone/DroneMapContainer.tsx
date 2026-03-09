@@ -23,7 +23,7 @@ interface TelemetryResponse {
   }[];
 }
 
-const TELEMETRY_URL = "http://10.42.0.1:8000/telemetry";
+const TELEMETRY_URL = "http://localhost:8765/telemetry";
 
 const DroneMapContainer: React.FC = () => {
   const [currentPosition, setCurrentPosition] = useState({
