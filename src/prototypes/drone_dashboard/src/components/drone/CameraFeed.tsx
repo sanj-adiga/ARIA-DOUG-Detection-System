@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 type StateCounts = {
   ACTIVE?: number;
@@ -7,8 +7,9 @@ type StateCounts = {
 };
 
 const RAW_URL = "http://10.42.0.1:8889/cam";
-const MJPEG_URL = "http://10.42.0.134:8766/stream";
-const WS_URL = "ws://10.42.0.134:8765";
+const MJPEG_URL = "http://localhost:8890/cam_boxes/";
+const DETECTIONS_URL = "http://localhost:8890/detections/";
+const POLL_INTERVAL_MS = 1000;
 
 const LABEL_COLOR: Record<string, string> = {
   ACTIVE: "#3fb950",
@@ -56,48 +57,34 @@ const RawFeed: React.FC = () => (
 );
 
 const BoxFeed: React.FC = () => {
-  const wsRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState(0);
   const [stateCounts, setStateCounts] = useState<StateCounts>({});
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ── WebSocket for lightweight JSON metadata (badges only) ────────────
-  useEffect(() => {
-    let dead = false;
-
-    const connect = () => {
-      if (dead) return;
+  const fetchDetections = useCallback(async () => {
+    try {
+      const res = await fetch(DETECTIONS_URL);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setConnected(true);
       setError(null);
-      const ws = new WebSocket(WS_URL);
-      wsRef.current = ws;
-
-      ws.onopen = () => setConnected(true);
-      ws.onclose = () => {
-        setConnected(false);
-        if (!dead) setTimeout(connect, 2000);
-      };
-      ws.onerror = () => setError("Cannot reach detection server");
-
-      ws.onmessage = (evt) => {
-        if (typeof evt.data !== "string") return;
-        try {
-          const msg = JSON.parse(evt.data);
-          if (msg.status === "connected") return;
-          setCount(msg.count ?? 0);
-          setStateCounts(msg.state_counts ?? {});
-        } catch {
-          /* ignore bad JSON */
-        }
-      };
-    };
-
-    connect();
-    return () => {
-      dead = true;
-      wsRef.current?.close();
-    };
+      setCount(data.total ?? 0);
+      setStateCounts(data.counts ?? {});
+    } catch (e: unknown) {
+      setConnected(false);
+      setError(e instanceof Error ? e.message : "Cannot reach detection server");
+    }
   }, []);
+
+  useEffect(() => {
+    fetchDetections();
+    intervalRef.current = setInterval(fetchDetections, POLL_INTERVAL_MS);
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, [fetchDetections]);
 
   const hasFallen = (stateCounts.FALLEN ?? 0) > 0;
 

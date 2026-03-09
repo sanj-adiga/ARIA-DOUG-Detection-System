@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-const DETECTIONS_URL = "http://10.42.0.83:8890/detections/";
+const DETECTIONS_URL = "http://localhost:8890/detections/";
 const FALLEN_DURATION_MS = 3000;
 const POLL_INTERVAL_MS = 1000;
 
