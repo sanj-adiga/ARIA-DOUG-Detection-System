@@ -370,7 +370,7 @@ def main():
 
             density = infer_density(model, x)
 
-            total_count = float(density.sum().item()) * info.area_scale_to_orig
+            total_count = float(density.sum().item()) / 100.0 * info.area_scale_to_orig
             total_s = ema_total.update(total_count)
 
             roi_s: Optional[float] = None
@@ -378,7 +378,7 @@ def main():
 
             if roi is not None:
                 roi_clamped = clamp_roi_to_frame(roi, info.orig_w, info.orig_h)
-                roi_count = roi_sum_from_density(density, roi_clamped, info) * info.area_scale_to_orig
+                roi_count = roi_sum_from_density(density, roi_clamped, info) / 100.0 * info.area_scale_to_orig
                 roi_s = ema_roi.update(roi_count)
                 x1, y1, x2, y2 = roi_clamped
                 roi_area_px = int(max(1, (x2 - x1) * (y2 - y1)))

@@ -140,7 +140,7 @@ def main():
             continue
 
         x = preprocess_frame_bgr(frame, args.width, args.height).to(device)
-        count = infer_count(model, x)
+        count = infer_count(model, x) / 100.0  # undo the 100x density scale from training
 
         print(f"{time.time():.3f} count={count:.3f}")
 

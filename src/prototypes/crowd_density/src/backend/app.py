@@ -51,32 +51,41 @@ CSRNetLiteImported = try_import_model()
 
 class CSRNetLiteFallback(nn.Module):
     """
-    Minimal CSRNet-lite fallback (kept close to your scripts).
-    If your checkpoint architecture differs, importing from model_csrnet.py is required.
+    CSRNet-lite fallback matching model_csrnet.py exactly.
     """
     def __init__(self):
         super().__init__()
-        # frontend (VGG-ish)
         self.frontend = nn.Sequential(
-            nn.Conv2d(3, 32, 3, padding=1), nn.ReLU(inplace=True),
-            nn.Conv2d(32, 32, 3, padding=1), nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),  # /2
-            nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(3, 64, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(64, 64, 3, padding=1), nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),  # /4
+            nn.MaxPool2d(2),
+
+            nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),
+
+            nn.Conv2d(128, 256, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(256, 256, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(256, 256, 3, padding=1), nn.ReLU(inplace=True),
+
+            nn.Conv2d(256, 512, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, padding=1), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, padding=1), nn.ReLU(inplace=True),
         )
-        # backend (dilated)
         self.backend = nn.Sequential(
-            nn.Conv2d(64, 64, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
-            nn.Conv2d(64, 32, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
-            nn.Conv2d(32, 16, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(512, 256, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(256, 128, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
+            nn.Conv2d(128, 64, 3, padding=2, dilation=2), nn.ReLU(inplace=True),
         )
-        self.out = nn.Conv2d(16, 1, 1)
+        self.head = nn.Conv2d(64, 1, 1)
 
     def forward(self, x):
         x = self.frontend(x)
         x = self.backend(x)
-        x = self.out(x)
+        x = self.head(x)
         return x
 
 def build_model() -> nn.Module:
@@ -136,6 +145,7 @@ def overlay_heatmap_on_frame(frame_bgr: np.ndarray, density: np.ndarray, alpha: 
     # Normalize density for visualization
     den = density.copy()
     den = np.maximum(den, 0.0)
+    den = den - den.min()  # subtract min to maximize contrast
     den_norm = den
     maxv = float(den_norm.max()) if den_norm.size else 0.0
     if maxv > 1e-8:
@@ -250,14 +260,12 @@ class InferenceWorker(threading.Thread):
                         if nk.startswith(prefix):
                             nk = nk[len(prefix):]
                     fixed[nk] = v
-                self.model.load_state_dict(fixed, strict=False)
+                self.model.load_state_dict(fixed, strict=True)
 
         self.model.to(state.device)
 
         self.pre = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                                 std=[0.229, 0.224, 0.225]),
+            transforms.ToTensor(),  # converts [0,255] uint8 -> [0,1] float, matching training
         ])
 
         self.cap: Optional[cv2.VideoCapture] = None
@@ -341,7 +349,7 @@ class InferenceWorker(threading.Thread):
         if scale != 1.0:
             den = den / (scale * scale)
 
-        total = float(den.sum())
+        total = float(den.sum()) / 100.0  # undo the 100x density scale from training
         return den.astype(np.float32), total
 
     def save_overlay(self, overlay_bgr: np.ndarray, rec_id: str) -> str:
@@ -376,7 +384,7 @@ class InferenceWorker(threading.Thread):
                 roi = state.roi
                 source = state.source
 
-            roi_count = roi_sum_on_density(den, roi)
+            roi_count = roi_sum_on_density(den, roi) / 100.0  # undo 100x density scale
 
             overlay = overlay_heatmap_on_frame(frame, den, alpha=0.45)
             draw_roi_box(overlay, roi)
