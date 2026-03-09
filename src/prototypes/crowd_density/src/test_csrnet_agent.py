@@ -65,6 +65,7 @@ def save_heatmap(pred_den, out_path, target_size=None):
     optionally upsamples to target_size=(W,H) before colorizing.
     """
     heat = np.maximum(pred_den, 0)          # clip negatives
+    heat = heat - heat.min()                  # subtract min to maximize contrast
     heat = heat / (heat.max() + 1e-8)       # normalize to [0, 1]
     heat = (heat * 255).astype(np.uint8)
     if target_size is not None:
