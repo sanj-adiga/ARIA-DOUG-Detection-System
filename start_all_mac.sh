@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────
-#  Start all services for the Drone Dashboard
+#  Start all services for the Drone Dashboard (macOS/Linux)
 #    1. Stream Server        (Flask,   port 8890)
 #    2. MAVLink Radio Bridge (FastAPI, port 8765)
 #    3. UI Frontend          (Vite,    port 8080)
