@@ -130,6 +130,7 @@ const DroneInterface: React.FC = () => {
   const [selectedAlertForQr, setSelectedAlertForQr] = useState<{
     latitude: number;
     longitude: number;
+    alertMessage?: string;
   } | null>(null);
 
   const { alerts: fallenAlerts, clearAlerts } = useFallenAlerts(cameraMode === "boxes", currentPosition);
@@ -738,6 +739,7 @@ const DroneInterface: React.FC = () => {
                                     setSelectedAlertForQr({
                                       latitude: a.latitude!,
                                       longitude: a.longitude!,
+                                      alertMessage: `CRITICAL: Person #${a.personId} fallen - confidence ${(a.confidence * 100).toFixed(0)}%`,
                                     });
                                     setQrModalOpen(true);
                                   }}
@@ -784,6 +786,7 @@ const DroneInterface: React.FC = () => {
           onClose={() => setQrModalOpen(false)}
           latitude={selectedAlertForQr.latitude}
           longitude={selectedAlertForQr.longitude}
+          alertMessage={selectedAlertForQr.alertMessage}
         />
       )}
     </div>
