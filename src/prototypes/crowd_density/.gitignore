@@ -1,1 +1,3 @@
 VisDrone2020-CC/
+*.mp4
+src/csrnet_heatmaps/*.png
