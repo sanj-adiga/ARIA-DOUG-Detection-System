@@ -66,13 +66,17 @@ det_model  = None   # person detector  (loaded in main)
 pose_model = None   # pose estimator   (loaded in main)
 
 # ── State-machine thresholds ──
-IDLE_VEL_THRESH      = 8.0
-IDLE_CONFIRM_FRAMES  = 20
-ACTIVE_CONFIRM_FRAMES = 8
-FALL_ASPECT_THRESH   = 1.15
-FALL_HIP_DROP_THRESH = 0.30
-FALL_CONFIRM_FRAMES  = 4
-RECOVER_FRAMES       = 30
+IDLE_VEL_THRESH         = 8.0
+IDLE_CONFIRM_FRAMES     = 20
+ACTIVE_CONFIRM_FRAMES   = 8
+FALL_CONFIRM_FRAMES     = 2        # Fast detection
+RECOVER_FRAMES          = 30
+
+# Top-down distress detection: count visible keypoints
+# Lying on back (distress): 10+ keypoints visible
+# Standing upright: 2-8 keypoints visible (just head and shoulders)
+VISIBLE_KEYPOINT_THRESHOLD = 14    # If >= 10 keypoints visible → FALLEN
+KP_CONF_THRESH          = 0.5      # Keypoint confidence threshold
 
 # ── COCO keypoint indices ──
 KP_NOSE       = 0
@@ -144,31 +148,13 @@ class TrackState:
             if dists:
                 velocity = sum(dists) / len(dists)
 
-        # fall signals
-        aspect_ratio = bbox_w / max(bbox_h, 1)
+        # Top-down logic: COUNT VISIBLE KEYPOINTS
+        # If lying on back: full skeleton visible (10+ keypoints)
+        # If standing upright: only head visible (2-3 keypoints)
+        visible_keypoints = np.sum(kps[:, 2] > KP_CONF_THRESH)
 
-        hip_y = None
-        l_hip, r_hip = kps[KP_L_HIP], kps[KP_R_HIP]
-        if l_hip[2] > 0.3 and r_hip[2] > 0.3:
-            hip_y = (l_hip[1] + r_hip[1]) / 2.0 / max(bbox_h, 1)
-
-        angle_horizontal = False
-        l_sh, r_sh = kps[KP_L_SHOULDER], kps[KP_R_SHOULDER]
-        if (l_sh[2] > 0.3 and r_sh[2] > 0.3 and
-                l_hip[2] > 0.3 and r_hip[2] > 0.3):
-            sh_mid = np.array([(l_sh[0]+r_sh[0])/2, (l_sh[1]+r_sh[1])/2])
-            hi_mid = np.array([(l_hip[0]+r_hip[0])/2, (l_hip[1]+r_hip[1])/2])
-            delta  = sh_mid - hi_mid
-            angle  = abs(math.degrees(math.atan2(abs(delta[1]), abs(delta[0])+1e-6)))
-            angle_horizontal = angle < 35
-
-        hip_dropped = False
-        if hip_y is not None and self.prev_hip_y is not None:
-            hip_dropped = (hip_y - self.prev_hip_y) > FALL_HIP_DROP_THRESH
-        if hip_y is not None:
-            self.prev_hip_y = hip_y
-
-        fall_signal = (aspect_ratio > FALL_ASPECT_THRESH) or angle_horizontal or hip_dropped
+        # Fall signal: many keypoints visible = lying down
+        fall_signal = visible_keypoints >= VISIBLE_KEYPOINT_THRESHOLD
 
         # state machine
         if self.label == "FALLEN":
