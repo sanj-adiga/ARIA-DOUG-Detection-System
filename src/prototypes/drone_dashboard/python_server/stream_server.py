@@ -542,7 +542,8 @@ def main():
     _DEFAULT_DET = os.path.abspath(os.path.join(_SCRIPT_DIR, "../../distress_detection_model/best-4.pt"))
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source",     default="rtsp://10.42.0.1:8554/cam")
+    ap.add_argument("--source",     default="0",
+                    help="Video source (default: 0 for webcam, or RTSP URL, or video file path)")
     ap.add_argument("--port",       type=int, default=8890)
     ap.add_argument("--det-model",  default=_DEFAULT_DET,
                     help="Person detection weights (e.g. best-4.pt)")

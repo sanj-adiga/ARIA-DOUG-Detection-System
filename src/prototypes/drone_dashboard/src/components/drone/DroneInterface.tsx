@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import CameraFeed from "./CameraFeed";
 import CrowdDensitySlideshow from "./CrowdDensitySlideshow";
 import OfflineDroneMap from "./OfflineDroneMap";
@@ -130,9 +130,10 @@ const DroneInterface: React.FC = () => {
   const [selectedAlertForQr, setSelectedAlertForQr] = useState<{
     latitude: number;
     longitude: number;
+    alertMessage?: string;
   } | null>(null);
 
-  const { alerts: fallenAlerts, clearAlerts } = useFallenAlerts(cameraMode === "boxes", currentPosition);
+  const { alerts: fallenAlerts, clearAlerts, toggleAlert } = useFallenAlerts(cameraMode === "boxes", currentPosition);
 
   // Derived radio state from telemetry
   const radioSerialOpen = telemetry?.link?.serialOpen === true;
@@ -384,6 +385,31 @@ const DroneInterface: React.FC = () => {
       clearInterval(interval);
     };
   }, [selectedPingId]);
+
+  // -------- Auto-LOITER on new active alert --------
+  const activeAlertCount = useMemo(
+    () => fallenAlerts.filter((a) => !a.dismissed).length,
+    [fallenAlerts]
+  );
+
+  const wasLoitering = useRef(false);
+
+  useEffect(() => {
+    // Only send LOITER if we just transitioned from 0 to 1+ active alerts
+    // and drone is armed and connected
+    if (activeAlertCount > 0 && !wasLoitering.current && armed && radioConnected) {
+      wasLoitering.current = true;
+      sendCommand("/command/mode", { mode: "LOITER" })
+        .then(() => {
+          console.log("Auto-LOITER activated for distress response");
+        })
+        .catch((err) => {
+          console.error("Failed to send LOITER command:", err);
+        });
+    } else if (activeAlertCount === 0) {
+      wasLoitering.current = false;
+    }
+  }, [activeAlertCount, armed, radioConnected, sendCommand]);
 
   // -------- Marker actions --------
   const coordText = useCallback(() => {
@@ -724,33 +750,66 @@ const DroneInterface: React.FC = () => {
                       fallenAlerts.map((a) => (
                         <div
                           key={a.id}
-                          className="rounded-lg bg-red-900/30 border border-red-500/40 p-2"
+                          className={`rounded-lg p-2 transition-colors ${
+                            a.dismissed
+                              ? "bg-slate-900/20 border border-slate-500/25"
+                              : "bg-red-900/30 border border-red-500/40"
+                          }`}
                         >
                           <div className="flex justify-between items-start text-[11px] text-muted-foreground mb-1">
                             <span>
                               {a.timestamp.toLocaleTimeString()}
                             </span>
                             <div className="flex items-center gap-2">
-                              <span className="text-red-400 font-semibold">CRITICAL</span>
+                              <span
+                                className={`font-semibold ${
+                                  a.dismissed
+                                    ? "text-slate-400"
+                                    : "text-red-400"
+                                }`}
+                              >
+                                {a.dismissed ? "DISMISSED" : "CRITICAL"}
+                              </span>
                               {a.latitude !== undefined && a.longitude !== undefined && (
                                 <button
                                   onClick={() => {
                                     setSelectedAlertForQr({
                                       latitude: a.latitude!,
                                       longitude: a.longitude!,
+                                      alertMessage: `CRITICAL: Person #${a.personId} fallen - confidence ${(a.confidence * 100).toFixed(0)}%`,
                                     });
                                     setQrModalOpen(true);
                                   }}
-                                  className="p-1 rounded hover:bg-red-500/20 transition-colors"
+                                  className={`p-1 rounded transition-colors ${
+                                    a.dismissed
+                                      ? "hover:bg-slate-500/20"
+                                      : "hover:bg-red-500/20"
+                                  }`}
                                   title="Share location via QR code"
                                 >
-                                  <QrCode className="w-3 h-3 text-red-400" />
+                                  <QrCode className={`w-3 h-3 ${
+                                    a.dismissed
+                                      ? "text-slate-400"
+                                      : "text-red-400"
+                                  }`} />
                                 </button>
                               )}
                             </div>
                           </div>
-                          <div className="text-foreground/90">
-                            Person #{a.personId} fallen — conf {(a.confidence * 100).toFixed(0)}%
+                          <div className="flex justify-between items-center">
+                            <div className={a.dismissed ? "text-slate-400/70" : "text-foreground/90"}>
+                              Person #{a.personId} fallen — conf {(a.confidence * 100).toFixed(0)}%
+                            </div>
+                            <button
+                              onClick={() => toggleAlert(a.id)}
+                              className={`text-[10px] tracking-wide uppercase px-2 py-1 rounded transition-colors ${
+                                a.dismissed
+                                  ? "bg-slate-500/20 hover:bg-slate-500/40 text-slate-300 hover:text-slate-200"
+                                  : "bg-red-500/20 hover:bg-red-500/40 text-red-300 hover:text-red-200"
+                              }`}
+                            >
+                              {a.dismissed ? "Re-activate" : "Dismiss"}
+                            </button>
                           </div>
                         </div>
                       ))
@@ -784,6 +843,7 @@ const DroneInterface: React.FC = () => {
           onClose={() => setQrModalOpen(false)}
           latitude={selectedAlertForQr.latitude}
           longitude={selectedAlertForQr.longitude}
+          alertMessage={selectedAlertForQr.alertMessage}
         />
       )}
     </div>

@@ -11,6 +11,8 @@ export interface FallenAlert {
   confidence: number;
   latitude?: number;
   longitude?: number;
+  dismissed: boolean;
+  dismissedAt?: Date;
 }
 
 export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: number; longitude: number }) {
@@ -22,6 +24,7 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
       confidence: 0.92,
       latitude: 43.00915,
       longitude: -81.27445,
+      dismissed: false,
     },
   ]);
 
@@ -34,6 +37,26 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
     setAlerts([]);
     alerted.current.clear();
     fallenSince.current.clear();
+  }, []);
+
+  const dismissAlert = useCallback((alertId: string) => {
+    setAlerts((prev) =>
+      prev.map((alert) =>
+        alert.id === alertId
+          ? { ...alert, dismissed: true, dismissedAt: new Date() }
+          : alert
+      )
+    );
+  }, []);
+
+  const toggleAlert = useCallback((alertId: string) => {
+    setAlerts((prev) =>
+      prev.map((alert) =>
+        alert.id === alertId
+          ? { ...alert, dismissed: !alert.dismissed, dismissedAt: alert.dismissed ? undefined : new Date() }
+          : alert
+      )
+    );
   }, []);
 
   useEffect(() => {
@@ -75,6 +98,7 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
                   confidence: p.confidence,
                   latitude: currentPosition?.latitude,
                   longitude: currentPosition?.longitude,
+                  dismissed: false,
                 },
                 ...prev,
               ]);
@@ -102,5 +126,5 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
     };
   }, [enabled, currentPosition]);
 
-  return { alerts, clearAlerts };
+  return { alerts, clearAlerts, dismissAlert, toggleAlert };
 }
