@@ -71,33 +71,15 @@ interface ManualMarker {
   timestamp: Date;
 }
 
-// Local MAVLink radio bridge
-const COMMAND_BASE_URL = "http://localhost:8765";
-const TELEMETRY_URL = "http://localhost:8765/telemetry";
+// Local MAVLink radio bridge — use same hostname the browser loaded from
+const MAVLINK_HOST = `http://${window.location.hostname}:8765`;
+const COMMAND_BASE_URL = MAVLINK_HOST;
+const TELEMETRY_URL = `${MAVLINK_HOST}/telemetry`;
 
-// Keep tiles pointed at Pi (offline tiles server)
-const TILE_URL = "http://localhost:8765/tiles/{z}/{x}/{y}.png";
+// Tiles served by the same bridge
+const TILE_URL = `${MAVLINK_HOST}/tiles/{z}/{x}/{y}.png`;
 
 const SMS_TO_NUMBER = "TBA";
-function Row({
-  label,
-  value,
-  valueClassName = "",
-}: {
-  label: string;
-  value: React.ReactNode;
-  valueClassName?: string;
-}) {
-  return (
-    <div className="flex justify-between gap-3">
-      <span className="text-foreground/80">{label}</span>
-      <span className={`font-mono text-right truncate ${valueClassName}`}>
-        {value}
-      </span>
-    </div>
-  );
-}
-
 function Row({
   label,
   value,
