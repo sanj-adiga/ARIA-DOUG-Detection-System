@@ -23,7 +23,7 @@ trap cleanup EXIT INT TERM
 
 # ── 1. Stream Server (Flask on port 8890) ──────────────────
 echo "[stream_server] Starting on port 8890..."
-(cd "$PYTHON_SERVER_DIR" && python3 stream_server.py) &
+(cd "$PYTHON_SERVER_DIR" && python3 stream_server.py --source rtsp://10.42.0.1:8554/cam) &
 
 # ── 2. MAVLink Radio Bridge (FastAPI on port 8765) ─────────
 echo "[mavlink_bridge] Starting on port 8765..."
