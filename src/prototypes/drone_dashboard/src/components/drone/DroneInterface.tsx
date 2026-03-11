@@ -3,9 +3,9 @@ import CameraFeed from "./CameraFeed";
 import CrowdDensitySlideshow from "./CrowdDensitySlideshow";
 import OfflineDroneMap from "./OfflineDroneMap";
 import MissionConfigurator from "./MissionConfigurator";
-import QRCodeModal from "./QRCodeModal";
+import QRCodeModal, { Contact } from "./QRCodeModal";
 import { Button } from "@/components/ui/button";
-import { Radio, QrCode } from "lucide-react";
+import { Radio, QrCode, UserPlus, X } from "lucide-react";
 import { useFallenAlerts } from "@/hooks/useFallenAlerts";
 
 interface GpsPing {
@@ -70,13 +70,9 @@ interface ManualMarker {
   timestamp: Date;
 }
 
-// Local MAVLink radio bridge
 const COMMAND_BASE_URL = "http://localhost:8765";
 const TELEMETRY_URL = "http://localhost:8765/telemetry";
-
-// Keep tiles pointed at Pi (offline tiles server)
 const TILE_URL = "http://localhost:8765/tiles/{z}/{x}/{y}.png";
-
 const SMS_TO_NUMBER = "TBA";
 
 function Row({
@@ -105,9 +101,38 @@ const DroneInterface: React.FC = () => {
   const [manualMarkers, setManualMarkers] = useState<ManualMarker[]>([]);
   const [missionOpen, setMissionOpen] = useState(false);
 
-  const [ports, setPorts] = useState<{ path: string; manufacturer?: string }[]>(
-    []
-  );
+  // -------- Shared Contact Book --------
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [addContactOpen, setAddContactOpen] = useState(false);
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactNumber, setNewContactNumber] = useState('');
+
+  const handleAddContact = useCallback((contact: Contact) => {
+    setContacts((prev) => [...prev, contact]);
+  }, []);
+
+  const handleRemoveContact = useCallback((id: string) => {
+    setContacts((prev) => prev.filter((c) => c.id !== id));
+  }, []);
+
+  const handleSaveNewContact = useCallback(() => {
+    const cleaned = newContactNumber.replace(/(?!^\+)\D/g, '');
+    if (!cleaned) return;
+    const label = newContactName.trim() || cleaned;
+    setContacts((prev) => [
+      ...prev,
+      {
+        id: `c-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        label,
+        number: cleaned,
+      },
+    ]);
+    setNewContactName('');
+    setNewContactNumber('');
+    setAddContactOpen(false);
+  }, [newContactName, newContactNumber]);
+
+  const [ports, setPorts] = useState<{ path: string; manufacturer?: string }[]>([]);
   const [selectedPort, setSelectedPort] = useState<string>("");
   const [baud, setBaud] = useState<number>(57600);
 
@@ -120,11 +145,8 @@ const DroneInterface: React.FC = () => {
   const [selectedPingId, setSelectedPingId] = useState<string>("");
   const [telemetry, setTelemetry] = useState<TelemetryResponse | null>(null);
 
-  // NEW: command UI feedback states
   const [commandBusy, setCommandBusy] = useState<Record<string, boolean>>({});
-  const [commandFlash, setCommandFlash] = useState<Record<string, FlashState>>(
-    {}
-  );
+  const [commandFlash, setCommandFlash] = useState<Record<string, FlashState>>({});
 
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [selectedAlertForQr, setSelectedAlertForQr] = useState<{
@@ -135,7 +157,6 @@ const DroneInterface: React.FC = () => {
 
   const { alerts: fallenAlerts, clearAlerts, toggleAlert } = useFallenAlerts(cameraMode === "boxes", currentPosition);
 
-  // Derived radio state from telemetry
   const radioSerialOpen = telemetry?.link?.serialOpen === true;
   const radioConnected = telemetry?.link?.connected === true;
 
@@ -168,30 +189,24 @@ const DroneInterface: React.FC = () => {
       headers: { "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
-
     const data = await res.json().catch(() => ({}));
-
     if (!res.ok || data?.ok === false) {
       throw new Error(data?.error || data?.detail || `HTTP ${res.status}`);
     }
-
     return data;
   }, []);
 
-  // One-shot telemetry fetch (so we can refresh immediately after connect/disconnect)
   const fetchTelemetryOnce = useCallback(async () => {
     const res = await fetch(TELEMETRY_URL, { cache: "no-store" });
     if (!res.ok) throw new Error(`Telemetry HTTP ${res.status}`);
     const data: TelemetryResponse = await res.json();
     setTelemetry(data);
-
     if (data.currentPosition) {
       setCurrentPosition({
         latitude: data.currentPosition.latitude,
         longitude: data.currentPosition.longitude,
       });
     }
-
     const mappedPings: GpsPing[] = data.gpsPings.map((p) => ({
       id: p.id,
       latitude: p.latitude,
@@ -202,20 +217,13 @@ const DroneInterface: React.FC = () => {
           : new Date(p.timestamp),
       altitude: p.altitude,
     }));
-
     setGpsPings(mappedPings);
-
-    if (
-      mappedPings.length > 0 &&
-      !mappedPings.find((p) => p.id === selectedPingId)
-    ) {
+    if (mappedPings.length > 0 && !mappedPings.find((p) => p.id === selectedPingId)) {
       setSelectedPingId(mappedPings[mappedPings.length - 1].id);
     }
-
     return data;
   }, [selectedPingId]);
 
-  // Radio helpers
   const refreshPorts = useCallback(async () => {
     const res = await fetch(`${COMMAND_BASE_URL}/ports`, { cache: "no-store" });
     if (!res.ok) throw new Error(`Ports HTTP ${res.status}`);
@@ -239,17 +247,14 @@ const DroneInterface: React.FC = () => {
     refreshPorts().catch(console.error);
   }, [refreshPorts]);
 
-  // Commands to Pixhawk (only include endpoints you implemented)
   const commandMap: Record<string, () => Promise<any>> = {
     ARM: () => sendCommand("/command/arm"),
     DISARM: () => sendCommand("/command/disarm"),
-
     STABILIZE: () => sendCommand("/command/mode", { mode: "STABILIZE" }),
     GUIDED: () => sendCommand("/command/mode", { mode: "GUIDED" }),
     AUTO: () => sendCommand("/command/mode", { mode: "AUTO" }),
     "SMART RTL": () => sendCommand("/command/mode", { mode: "SMART_RTL" }),
     BRAKE: () => sendCommand("/command/mode", { mode: "BRAKE" }),
-
     LOITER: () => sendCommand("/command/mode", { mode: "LOITER" }),
     "ALT HOLD": () => sendCommand("/command/mode", { mode: "ALT_HOLD" }),
     RTL: () => sendCommand("/command/mode", { mode: "RTL" }),
@@ -259,62 +264,37 @@ const DroneInterface: React.FC = () => {
 
   const commandButtons = useMemo(
     () => [
-      "ARM",
-      "DISARM",
-      "STABILIZE",
-      "ALT HOLD",
-      "LOITER",
-      "GUIDED",
-      "AUTO",
-      "SMART RTL",
-      "BRAKE",
-      "RTL",
-      "LAND",
-      "TAKEOFF",
+      "ARM", "DISARM", "STABILIZE", "ALT HOLD", "LOITER", "GUIDED",
+      "AUTO", "SMART RTL", "BRAKE", "RTL", "LAND", "TAKEOFF",
     ],
     []
   );
 
-  // Helper: choose button variant by command
   const buttonVariantFor = useCallback(
     (label: string): React.ComponentProps<typeof Button>["variant"] => {
-      // Treat DISARM as "destructive-ish" too
       if (label === "DISARM") return "destructive";
-      // Return/land/safety-ish -> outline
-      if (label === "RTL" || label === "LAND" || label === "SMART RTL")
-        return "outline";
-      // Arm/takeoff -> default
+      if (label === "RTL" || label === "LAND" || label === "SMART RTL") return "outline";
       if (label === "ARM" || label === "TAKEOFF") return "default";
-      // Most mode changes -> secondary
       return "secondary";
     },
     []
   );
 
-  // Helper: run command with UI feedback
   const runCommand = useCallback(
     async (label: string) => {
       const fn = commandMap[label];
-      if (!fn) return;
-
-      if (!radioConnected) return;
+      if (!fn || !radioConnected) return;
 
       setCommandBusy((p) => ({ ...p, [label]: true }));
       setCommandFlash((p) => ({ ...p, [label]: null }));
 
       try {
         await fn();
-
         setCommandFlash((p) => ({ ...p, [label]: "ok" }));
-        window.setTimeout(() => {
-          setCommandFlash((p) => ({ ...p, [label]: null }));
-        }, 650);
+        window.setTimeout(() => setCommandFlash((p) => ({ ...p, [label]: null })), 650);
       } catch (e: any) {
         setCommandFlash((p) => ({ ...p, [label]: "err" }));
-        window.setTimeout(() => {
-          setCommandFlash((p) => ({ ...p, [label]: null }));
-        }, 950);
-
+        window.setTimeout(() => setCommandFlash((p) => ({ ...p, [label]: null })), 950);
         console.error("Command failed:", label, e?.message || e);
         alert(`Command failed: ${label}\n${e?.message || e}`);
       } finally {
@@ -324,7 +304,6 @@ const DroneInterface: React.FC = () => {
     [commandMap, radioConnected]
   );
 
-  // -------- Telemetry polling --------
   useEffect(() => {
     let alive = true;
     let controller: AbortController | null = null;
@@ -333,25 +312,17 @@ const DroneInterface: React.FC = () => {
       try {
         controller?.abort();
         controller = new AbortController();
-
-        const res = await fetch(TELEMETRY_URL, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
+        const res = await fetch(TELEMETRY_URL, { cache: "no-store", signal: controller.signal });
         if (!res.ok) throw new Error(`Telemetry HTTP ${res.status}`);
-
         const data: TelemetryResponse = await res.json();
         if (!alive) return;
-
         setTelemetry(data);
-
         if (data.currentPosition) {
           setCurrentPosition({
             latitude: data.currentPosition.latitude,
             longitude: data.currentPosition.longitude,
           });
         }
-
         const mappedPings: GpsPing[] = data.gpsPings.map((p) => ({
           id: p.id,
           latitude: p.latitude,
@@ -362,13 +333,8 @@ const DroneInterface: React.FC = () => {
               : new Date(p.timestamp),
           altitude: p.altitude,
         }));
-
         setGpsPings(mappedPings);
-
-        if (
-          mappedPings.length > 0 &&
-          !mappedPings.find((p) => p.id === selectedPingId)
-        ) {
+        if (mappedPings.length > 0 && !mappedPings.find((p) => p.id === selectedPingId)) {
           setSelectedPingId(mappedPings[mappedPings.length - 1].id);
         }
       } catch (err) {
@@ -378,7 +344,6 @@ const DroneInterface: React.FC = () => {
 
     tick();
     const interval = setInterval(tick, 1000);
-
     return () => {
       alive = false;
       controller?.abort();
@@ -386,7 +351,6 @@ const DroneInterface: React.FC = () => {
     };
   }, [selectedPingId]);
 
-  // -------- Auto-LOITER on new active alert --------
   const activeAlertCount = useMemo(
     () => fallenAlerts.filter((a) => !a.dismissed).length,
     [fallenAlerts]
@@ -395,23 +359,16 @@ const DroneInterface: React.FC = () => {
   const wasLoitering = useRef(false);
 
   useEffect(() => {
-    // Only send LOITER if we just transitioned from 0 to 1+ active alerts
-    // and drone is armed and connected
     if (activeAlertCount > 0 && !wasLoitering.current && armed && radioConnected) {
       wasLoitering.current = true;
       sendCommand("/command/mode", { mode: "LOITER" })
-        .then(() => {
-          console.log("Auto-LOITER activated for distress response");
-        })
-        .catch((err) => {
-          console.error("Failed to send LOITER command:", err);
-        });
+        .then(() => console.log("Auto-LOITER activated for distress response"))
+        .catch((err) => console.error("Failed to send LOITER command:", err));
     } else if (activeAlertCount === 0) {
       wasLoitering.current = false;
     }
   }, [activeAlertCount, armed, radioConnected, sendCommand]);
 
-  // -------- Marker actions --------
   const coordText = useCallback(() => {
     const lat = currentPosition.latitude.toFixed(6);
     const lng = currentPosition.longitude.toFixed(6);
@@ -457,29 +414,24 @@ const DroneInterface: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-screen bg-background overflow-hidden">
-      {/* Top header/status bar */}
+      {/* Top header */}
       <div className="pointer-events-auto shrink-0 p-1.5 sm:p-2 z-20">
         <div className="flex items-center justify-start gap-3">
-          {/* Logo */}
           <img
             src="/red_hot_compile_peppers_teal_logo.png"
             alt="Red Hot Compile Peppers Logo"
             className="w-20 h-20 object-contain"
           />
-
-          {/* LEFT: title */}
           <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-5 py-2.5 w-fit shrink-0">
             <h1 className="font-display text-2xl sm:text-3xl text-primary glow-text tracking-wider">
               A.R.I.A. and D.O.U.G.
             </h1>
-            {/* small status under title */}
             <div className="mt-0.5 text-[10px] flex gap-2 items-center">
               <span className="text-muted-foreground">Radio:</span>
               <span className={linkClass}>{linkText}</span>
               <span className="text-muted-foreground">
                 {telemetry?.link?.port
-                  ? `(${telemetry.link.port}${telemetry.link.baud ? ` @ ${telemetry.link.baud}` : ""
-                  })`
+                  ? `(${telemetry.link.port}${telemetry.link.baud ? ` @ ${telemetry.link.baud}` : ""})`
                   : ""}
               </span>
               {telemetry?.link?.lastHeartbeatAgeSec != null && (
@@ -490,8 +442,6 @@ const DroneInterface: React.FC = () => {
             </div>
           </div>
         </div>
-
-        {/* Error banner */}
         {lastErr && (
           <div className="mt-1 bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2 text-xs text-red-300">
             <span className="font-semibold">Radio Error:</span> {lastErr}
@@ -506,33 +456,22 @@ const DroneInterface: React.FC = () => {
           <div className="flex flex-col gap-2 pointer-events-auto relative">
             <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-[min(55vw,830px)] h-[min(55vh,480px)] min-w-[380px] min-h-[255px] relative">
               <CameraFeed className="w-full h-full" mode={cameraMode} />
-
-              {/* ML Button Overlay */}
               <button
                 type="button"
-                onClick={() =>
-                  setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))
-                }
+                onClick={() => setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))}
                 className="absolute top-2 right-2 bg-card/80 backdrop-blur-sm rounded-lg hud-border px-3 py-1.5 flex items-center gap-2 select-none z-10 hover:bg-card transition-colors"
                 aria-pressed={cameraMode === "boxes"}
                 title="Toggle ML Boxes"
               >
-                <span className="text-xs tracking-wide uppercase text-foreground/90">
-                  ML
-                </span>
-
-                <span
-                  className={[
-                    "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
-                    cameraMode === "boxes" ? "bg-primary/80" : "bg-muted/60",
-                  ].join(" ")}
-                >
-                  <span
-                    className={[
-                      "inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform",
-                      cameraMode === "boxes" ? "translate-x-6" : "translate-x-0.5",
-                    ].join(" ")}
-                  />
+                <span className="text-xs tracking-wide uppercase text-foreground/90">ML</span>
+                <span className={[
+                  "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
+                  cameraMode === "boxes" ? "bg-primary/80" : "bg-muted/60",
+                ].join(" ")}>
+                  <span className={[
+                    "inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform",
+                    cameraMode === "boxes" ? "translate-x-6" : "translate-x-0.5",
+                  ].join(" ")} />
                 </span>
               </button>
             </div>
@@ -551,8 +490,6 @@ const DroneInterface: React.FC = () => {
                 <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                   Telemetry & Radio
                 </div>
-
-                {/* Radio Controls */}
                 <div className="space-y-1 text-[10px] mb-2 pb-2 border-b border-muted/30">
                   <div className="flex gap-1">
                     <button
@@ -568,13 +505,9 @@ const DroneInterface: React.FC = () => {
                       onChange={(e) => setSelectedPort(e.target.value)}
                       disabled={radioSerialOpen}
                     >
-                      <option value="" disabled>
-                        Port
-                      </option>
+                      <option value="" disabled>Port</option>
                       {ports.map((p) => (
-                        <option key={p.path} value={p.path}>
-                          {p.path}
-                        </option>
+                        <option key={p.path} value={p.path}>{p.path}</option>
                       ))}
                     </select>
                     <select
@@ -584,9 +517,7 @@ const DroneInterface: React.FC = () => {
                       disabled={radioSerialOpen}
                     >
                       {[57600, 115200].map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
+                        <option key={b} value={b}>{b}</option>
                       ))}
                     </select>
                   </div>
@@ -595,60 +526,41 @@ const DroneInterface: React.FC = () => {
                       type="button"
                       onClick={() => connectRadio().catch((e) => alert(e.message))}
                       disabled={radioSerialOpen}
-                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 inline-flex items-center justify-center gap-1 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
-                        }`}
+                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 inline-flex items-center justify-center gap-1 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       <Radio size={10} />
                       Conn
                     </button>
-
                     <button
                       type="button"
                       onClick={() => disconnectRadio().catch((e) => alert(e.message))}
                       disabled={!radioSerialOpen}
-                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""
-                        }`}
+                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       Disc
                     </button>
                   </div>
                 </div>
-
-                {/* Telemetry Data */}
                 <div className="space-y-1 text-[11px] overflow-y-auto flex-1">
                   <Row label="Source" value={telemetry?.source ?? "—"} />
                   <Row label="Link" value={linkText} valueClassName={linkClass} />
-                  <Row
-                    label="Mode"
-                    value={telemetry?.mode ?? "—"}
-                    valueClassName="text-yellow-400 font-semibold"
-                  />
+                  <Row label="Mode" value={telemetry?.mode ?? "—"} valueClassName="text-yellow-400 font-semibold" />
                   <Row label="Armed" value={armedText} valueClassName={armedClass} />
                   <Row label="Mission Current" value={telemetry?.mission_current ?? "—"} />
                   <Row label="GPS Fix" value={telemetry?.gps?.fix_type ?? "—"} />
                   <Row label="Satellites" value={telemetry?.gps?.satellites ?? "—"} />
-                  <Row
-                    label="Alt (m)"
-                    value={
-                      telemetry?.altitude == null ? "—" : telemetry.altitude.toFixed(2)
-                    }
-                  />
+                  <Row label="Alt (m)" value={telemetry?.altitude == null ? "—" : telemetry.altitude.toFixed(2)} />
                   <Row
                     label="Roll/Pitch/Yaw"
                     value={
                       telemetry?.attitude?.roll == null
                         ? "—"
-                        : `${telemetry.attitude.roll.toFixed(2)} / ${telemetry.attitude.pitch?.toFixed(2) ?? "—"
-                        } / ${telemetry.attitude.yaw?.toFixed(2) ?? "—"}`
+                        : `${telemetry.attitude.roll.toFixed(2)} / ${telemetry.attitude.pitch?.toFixed(2) ?? "—"} / ${telemetry.attitude.yaw?.toFixed(2) ?? "—"}`
                     }
                   />
                   <Row
                     label="Battery (V)"
-                    value={
-                      telemetry?.battery?.voltage == null
-                        ? "—"
-                        : telemetry.battery.voltage.toFixed(2)
-                    }
+                    value={telemetry?.battery?.voltage == null ? "—" : telemetry.battery.voltage.toFixed(2)}
                   />
                 </div>
               </div>
@@ -658,17 +570,27 @@ const DroneInterface: React.FC = () => {
           {/* RIGHT SIDE */}
           <div className="flex-1 pointer-events-auto">
             <div className="h-full w-full grid grid-cols-2 gap-2">
+
+              {/* LEFT sub-column: Configure Mission + Commands + Crowd Density */}
               <div className="flex flex-col gap-2">
+                {/* Configure Mission — now above Commands */}
+                <Button
+                  onClick={() => setMissionOpen(true)}
+                  variant="default"
+                  size="lg"
+                  className="w-full tracking-widest uppercase hud-border text-sm font-semibold shrink-0"
+                >
+                  Configure Mission
+                </Button>
+
                 <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-2">
                   <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Commands
                   </div>
-
                   <div className="grid grid-cols-2 gap-1">
                     {commandButtons.map((label) => {
                       const busy = commandBusy[label] === true;
                       const flash = commandFlash[label] ?? null;
-
                       return (
                         <Button
                           key={label}
@@ -696,7 +618,6 @@ const DroneInterface: React.FC = () => {
                       );
                     })}
                   </div>
-
                   <div className="mt-2 text-[10px] text-muted-foreground">
                     Commands are enabled only when heartbeat is connected.
                   </div>
@@ -712,16 +633,72 @@ const DroneInterface: React.FC = () => {
                 </div>
               </div>
 
+              {/* RIGHT sub-column: Add Contact button + Alert Logs */}
               <div className="flex flex-col gap-2">
-                <Button
-                  onClick={() => setMissionOpen(true)}
-                  variant="default"
-                  size="lg"
-                  className="w-full tracking-widest uppercase hud-border text-sm font-semibold"
-                >
-                  Configure Mission
-                </Button>
 
+                {/* Add Contact button — above Alert Logs */}
+                <button
+                  type="button"
+                  onClick={() => setAddContactOpen((v) => !v)}
+                  className="w-full bg-card/50 hover:bg-card/70 transition rounded-lg hud-border px-3 py-2 text-xs tracking-widest uppercase flex items-center justify-center gap-2 shrink-0"
+                >
+                  <UserPlus size={14} />
+                  {addContactOpen ? "Cancel" : "Add Contact"}
+                </button>
+
+                {/* Inline add-contact form */}
+                {addContactOpen && (
+                  <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl p-3 flex flex-col gap-2 shrink-0">
+                    <div className="text-xs tracking-widest uppercase text-muted-foreground">New Contact</div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="Name (optional)"
+                        value={newContactName}
+                        onChange={(e) => setNewContactName(e.target.value)}
+                        className="flex-1 min-w-0 px-2 py-1.5 text-sm rounded border border-primary/20 bg-secondary/30 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                      <input
+                        type="tel"
+                        placeholder="+1 555 123 4567"
+                        value={newContactNumber}
+                        onChange={(e) => setNewContactNumber(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleSaveNewContact()}
+                        className="flex-1 min-w-0 px-2 py-1.5 text-sm rounded border border-primary/20 bg-secondary/30 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveNewContact}
+                        disabled={!newContactNumber.trim()}
+                        className="bg-primary/80 hover:bg-primary transition rounded px-3 py-1.5 text-xs tracking-wide uppercase text-primary-foreground disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    {/* Saved contacts list */}
+                    {contacts.length > 0 && (
+                      <div className="space-y-1 max-h-[100px] overflow-y-auto mt-1">
+                        {contacts.map((c) => (
+                          <div key={c.id} className="flex items-center justify-between px-2 py-1 rounded border border-primary/20 bg-secondary/30 text-xs">
+                            <span className="font-medium text-foreground">{c.label}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-muted-foreground font-mono">{c.number}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveContact(c.id)}
+                                className="text-muted-foreground hover:text-destructive transition-colors"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Alert Logs */}
                 <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-2 flex flex-col">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
@@ -757,17 +734,9 @@ const DroneInterface: React.FC = () => {
                           }`}
                         >
                           <div className="flex justify-between items-start text-[11px] text-muted-foreground mb-1">
-                            <span>
-                              {a.timestamp.toLocaleTimeString()}
-                            </span>
+                            <span>{a.timestamp.toLocaleTimeString()}</span>
                             <div className="flex items-center gap-2">
-                              <span
-                                className={`font-semibold ${
-                                  a.dismissed
-                                    ? "text-slate-400"
-                                    : "text-red-400"
-                                }`}
-                              >
+                              <span className={`font-semibold ${a.dismissed ? "text-slate-400" : "text-red-400"}`}>
                                 {a.dismissed ? "DISMISSED" : "CRITICAL"}
                               </span>
                               {a.latitude !== undefined && a.longitude !== undefined && (
@@ -780,18 +749,10 @@ const DroneInterface: React.FC = () => {
                                     });
                                     setQrModalOpen(true);
                                   }}
-                                  className={`p-1 rounded transition-colors ${
-                                    a.dismissed
-                                      ? "hover:bg-slate-500/20"
-                                      : "hover:bg-red-500/20"
-                                  }`}
+                                  className={`p-1 rounded transition-colors ${a.dismissed ? "hover:bg-slate-500/20" : "hover:bg-red-500/20"}`}
                                   title="Share location via QR code"
                                 >
-                                  <QrCode className={`w-3 h-3 ${
-                                    a.dismissed
-                                      ? "text-slate-400"
-                                      : "text-red-400"
-                                  }`} />
+                                  <QrCode className={`w-3 h-3 ${a.dismissed ? "text-slate-400" : "text-red-400"}`} />
                                 </button>
                               )}
                             </div>
@@ -844,6 +805,9 @@ const DroneInterface: React.FC = () => {
           latitude={selectedAlertForQr.latitude}
           longitude={selectedAlertForQr.longitude}
           alertMessage={selectedAlertForQr.alertMessage}
+          contacts={contacts}
+          onAddContact={handleAddContact}
+          onRemoveContact={handleRemoveContact}
         />
       )}
     </div>
