@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 
 const DETECTIONS_URL = "http://localhost:8890/detections/";
 const FALLEN_DURATION_MS = 3000;
-const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_MS = 2000;
 
 export interface FallenAlert {
   id: string;
