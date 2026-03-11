@@ -1,228 +1,357 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type HeatmapRecord = {
   id: string;
   ts_ms: number;
   filename: string;
   count_total: number;
-  count_roi: number;
-  roi: [number, number, number, number];
-  source: "webcam" | "demo";
+  source: string;
+  frame_index: number;
+};
+
+type JobStatus = {
+  job_id: string | null;
+  status: "idle" | "processing" | "done" | "error";
+  total_frames: number;
+  processed_frames: number;
+  available_heatmaps: number;
+  error: string | null;
 };
 
 const API_BASE = "http://127.0.0.1:8000";
 
-function clamp01(v: number) {
-  return Math.max(0, Math.min(1, v));
-}
-
-function normalizeRoi(a: [number, number, number, number]): [number, number, number, number] {
-  let [x1, y1, x2, y2] = a;
-  x1 = clamp01(x1);
-  y1 = clamp01(y1);
-  x2 = clamp01(x2);
-  y2 = clamp01(y2);
-
-  if (x1 > x2) [x1, x2] = [x2, x1];
-  if (y1 > y2) [y1, y2] = [y2, y1];
-
-  if (Math.abs(x2 - x1) < 1e-6) x2 = clamp01(x1 + 0.001);
-  if (Math.abs(y2 - y1) < 1e-6) y2 = clamp01(y1 + 0.001);
-
-  return [x1, y1, x2, y2];
-}
-
 export default function HeatmapBox() {
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [frames, setFrames] = useState<HeatmapRecord[]>([]);
+  const [jobStatus, setJobStatus] = useState<JobStatus | null>(null);
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const playRef = useRef(false);
 
-  const [latest, setLatest] = useState<HeatmapRecord | null>(null);
-  const [history, setHistory] = useState<HeatmapRecord[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Poll for status and new frames while processing or after done
+  useEffect(() => {
+    let active = true;
 
-  const [roi, setRoi] = useState<[number, number, number, number]>([0.1, 0.1, 0.9, 0.9]);
-  const [dragging, setDragging] = useState(false);
-  const dragStart = useRef<{ x: number; y: number } | null>(null);
+    async function poll() {
+      while (active) {
+        try {
+          const res = await fetch(`${API_BASE}/api/status`);
+          const status: { ok: boolean } & JobStatus = await res.json();
+          if (!active) break;
+          setJobStatus(status);
 
-  const selected = useMemo(() => {
-    const id = selectedId ?? latest?.id ?? null;
-    if (!id) return null;
-    return history.find(h => h.id === id) ?? (latest?.id === id ? latest : null);
-  }, [selectedId, latest, history]);
+          // Fetch all available frames
+          if (status.available_heatmaps > 0) {
+            const framesRes = await fetch(
+              `${API_BASE}/api/frames?offset=0&limit=${status.available_heatmaps}`
+            );
+            const framesData = await framesRes.json();
+            if (framesData.ok && Array.isArray(framesData.records)) {
+              setFrames(framesData.records);
+            }
+          }
 
-  const selectedImageUrl = useMemo(() => {
-    if (!selected?.id) return null;
-    return `${API_BASE}/api/image/${selected.id}?t=${Date.now()}`;
-  }, [selected?.id]);
-
-  async function fetchLatestAndHistory() {
-    try {
-      const r1 = await fetch(`${API_BASE}/api/latest`);
-      const j1 = await r1.json();
-      if (j1?.ok && j1.record) {
-        setLatest(j1.record);
-        setRoi(j1.record.roi);
-        if (!selectedId) setSelectedId(j1.record.id);
+          // Stop polling if idle or error (but keep polling during processing and briefly after done)
+          if (status.status === "idle" || status.status === "error") {
+            break;
+          }
+          if (status.status === "done") {
+            // One final fetch then stop
+            await new Promise((r) => setTimeout(r, 500));
+            break;
+          }
+        } catch {
+          // server might not be up yet
+        }
+        await new Promise((r) => setTimeout(r, 1000));
       }
-
-      const r2 = await fetch(`${API_BASE}/api/history?limit=200`);
-      const j2 = await r2.json();
-      if (j2?.ok && Array.isArray(j2.records)) {
-        setHistory(j2.records);
-      }
-    } catch (e) {
-      console.error(e);
     }
-  }
+
+    poll();
+    return () => {
+      active = false;
+    };
+  }, [uploading]);
+
+  // Auto-advance to latest frame while processing
+  useEffect(() => {
+    if (jobStatus?.status === "processing" && frames.length > 0) {
+      setCurrentIdx(frames.length - 1);
+    }
+  }, [frames.length, jobStatus?.status]);
+
+  // Slideshow playback
+  useEffect(() => {
+    playRef.current = playing;
+  }, [playing]);
 
   useEffect(() => {
-    fetchLatestAndHistory();
-    const id = window.setInterval(fetchLatestAndHistory, 1000);
-    return () => window.clearInterval(id);
-  }, [selectedId]);
+    if (!playing || frames.length === 0) return;
+    let active = true;
 
-  async function pushRoi(newRoi: [number, number, number, number]) {
-    const r = normalizeRoi(newRoi);
-    setRoi(r);
-    try {
-      await fetch(`${API_BASE}/api/roi`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roi: r }),
+    function step() {
+      if (!active || !playRef.current) return;
+      setCurrentIdx((prev) => {
+        const next = prev + 1;
+        if (next >= frames.length) {
+          setPlaying(false);
+          return prev;
+        }
+        return next;
       });
+      setTimeout(step, 200);
+    }
+
+    step();
+    return () => {
+      active = false;
+    };
+  }, [playing, frames.length]);
+
+  const currentFrame = frames[currentIdx] ?? null;
+
+  const imageUrl = useMemo(() => {
+    if (!currentFrame) return null;
+    return `${API_BASE}/api/image/${currentFrame.id}`;
+  }, [currentFrame?.id]);
+
+  async function handleUpload() {
+    const input = fileInputRef.current;
+    if (!input?.files?.[0]) return;
+
+    const file = input.files[0];
+    if (!file.name.toLowerCase().endsWith(".mp4")) {
+      alert("Please select an MP4 video file.");
+      return;
+    }
+
+    setUploading(true);
+    setFrames([]);
+    setCurrentIdx(0);
+    setPlaying(false);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch(`${API_BASE}/api/upload`, {
+        method: "POST",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        alert(`Upload failed: ${data.detail || "unknown error"}`);
+      }
     } catch (e) {
-      console.error(e);
+      alert(`Upload error: ${e}`);
+    } finally {
+      setUploading(false);
+      if (input) input.value = "";
     }
   }
 
-  function getNormXY(ev: React.MouseEvent) {
-    const img = imgRef.current;
-    if (!img) return null;
+  const isProcessing = jobStatus?.status === "processing";
+  const isDone = jobStatus?.status === "done";
+  const hasFrames = frames.length > 0;
 
-    const rect = img.getBoundingClientRect();
-    const x = (ev.clientX - rect.left) / rect.width;
-    const y = (ev.clientY - rect.top) / rect.height;
-
-    return { x: clamp01(x), y: clamp01(y) };
-  }
-
-  function onMouseDown(ev: React.MouseEvent) {
-    const p = getNormXY(ev);
-    if (!p) return;
-    setDragging(true);
-    dragStart.current = { x: p.x, y: p.y };
-    pushRoi([p.x, p.y, p.x + 0.001, p.y + 0.001]);
-  }
-
-  function onMouseMove(ev: React.MouseEvent) {
-    if (!dragging) return;
-    const start = dragStart.current;
-    const p = getNormXY(ev);
-    if (!start || !p) return;
-    pushRoi([start.x, start.y, p.x, p.y]);
-  }
-
-  function onMouseUp() {
-    setDragging(false);
-    dragStart.current = null;
-  }
-
-  async function onSave() {
-    if (!selected?.id) return;
-    await fetch(`${API_BASE}/api/save/${selected.id}`, { method: "POST" });
-    alert("Saved to data/saved/");
-  }
-
-  async function setSourceWebcam() {
-    await fetch(`${API_BASE}/api/source`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: "webcam", webcam_index: 0 }),
-    });
-  }
-
-  async function setSourceDemo() {
-    const folder = prompt("Demo folder path (e.g. ./data/demo_images):", "./data/demo_images");
-    if (!folder) return;
-
-    await fetch(`${API_BASE}/api/source`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: "demo", demo_folder: folder, demo_interval_seconds: 5 }),
-    });
-  }
+  const progressPct =
+    jobStatus && jobStatus.total_frames > 0
+      ? Math.round((jobStatus.processed_frames / jobStatus.total_frames) * 100)
+      : 0;
 
   return (
-    <div style={{ border: "1px solid #ddd", borderRadius: 12, padding: 12 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 700 }}>Heatmap Monitor</div>
-          <div style={{ fontSize: 12, color: "#666" }}>
-            Drag on image to set ROI. Updates ~1/sec.
-          </div>
+    <div style={{ border: "1px solid #ddd", borderRadius: 12, padding: 16, maxWidth: 900 }}>
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
+          Crowd Density Estimation
+        </div>
+        <div style={{ fontSize: 12, color: "#666", marginBottom: 12 }}>
+          Upload an MP4 video to generate crowd density heatmaps.
         </div>
 
-        <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={setSourceWebcam}>Webcam</button>
-          <button onClick={setSourceDemo}>Demo</button>
-          <button onClick={onSave} disabled={!selected?.id}>Save selected</button>
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 300px", gap: 12 }}>
-        <div
-          style={{ position: "relative" }}
-          onMouseDown={onMouseDown}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
-        >
-          {selectedImageUrl ? (
-            <img
-              ref={imgRef}
-              src={selectedImageUrl}
-              alt="Heatmap"
-              style={{ width: "100%", display: "block" }}
-              draggable={false}
-            />
-          ) : (
-            <div>No image yet...</div>
-          )}
-
-          <div
-            style={{
-              position: "absolute",
-              left: `${roi[0] * 100}%`,
-              top: `${roi[1] * 100}%`,
-              width: `${(roi[2] - roi[0]) * 100}%`,
-              height: `${(roi[3] - roi[1]) * 100}%`,
-              border: "2px solid #00bcd4",
-              pointerEvents: "none",
-            }}
+        {/* Upload controls */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".mp4,video/mp4"
+            style={{ fontSize: 14 }}
           />
+          <button
+            onClick={handleUpload}
+            disabled={uploading || isProcessing}
+            style={{ padding: "6px 16px", fontSize: 14 }}
+          >
+            {isProcessing ? "Processing..." : "Upload & Process"}
+          </button>
         </div>
 
-        <div style={{ maxHeight: 500, overflowY: "auto" }}>
-          {history.map(h => (
-            <button
-              key={h.id}
-              onClick={() => setSelectedId(h.id)}
+        {/* Progress bar */}
+        {(isProcessing || isDone) && (
+          <div style={{ marginBottom: 8 }}>
+            <div
               style={{
-                width: "100%",
-                marginBottom: 6,
-                padding: 8,
-                textAlign: "left",
-                border: selected?.id === h.id ? "2px solid #00bcd4" : "1px solid #ddd",
-                borderRadius: 8,
+                background: "#eee",
+                borderRadius: 4,
+                height: 20,
+                overflow: "hidden",
+                position: "relative",
               }}
             >
-              <div>ROI: {h.count_roi}</div>
-              <div style={{ fontSize: 11 }}>
-                {new Date(h.ts_ms).toLocaleTimeString()}
+              <div
+                style={{
+                  background: isDone ? "#4caf50" : "#2196f3",
+                  height: "100%",
+                  width: `${progressPct}%`,
+                  transition: "width 0.3s",
+                }}
+              />
+              <div
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  textAlign: "center",
+                  lineHeight: "20px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: progressPct > 50 ? "#fff" : "#333",
+                }}
+              >
+                {isProcessing
+                  ? `Processing: ${progressPct}% (${jobStatus?.available_heatmaps ?? 0} frames ready)`
+                  : `Done — ${frames.length} frames`}
               </div>
-            </button>
-          ))}
-        </div>
+            </div>
+          </div>
+        )}
+
+        {jobStatus?.status === "error" && (
+          <div style={{ color: "red", marginBottom: 8 }}>
+            Error: {jobStatus.error}
+          </div>
+        )}
       </div>
+
+      {/* Heatmap display */}
+      {hasFrames && (
+        <div>
+          <div
+            style={{
+              background: "#000",
+              borderRadius: 8,
+              overflow: "hidden",
+              marginBottom: 8,
+              display: "flex",
+              justifyContent: "center",
+              alignItems: "center",
+              minHeight: 300,
+            }}
+          >
+            {imageUrl && (
+              <img
+                src={imageUrl}
+                alt={`Heatmap frame ${currentIdx + 1}`}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: 540,
+                  objectFit: "contain",
+                  display: "block",
+                }}
+                draggable={false}
+              />
+            )}
+          </div>
+
+          {/* Playback controls */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              marginBottom: 8,
+            }}
+          >
+            <button
+              onClick={() => setCurrentIdx(0)}
+              disabled={currentIdx === 0}
+              style={{ padding: "4px 10px" }}
+            >
+              ⏮
+            </button>
+            <button
+              onClick={() => setCurrentIdx(Math.max(0, currentIdx - 1))}
+              disabled={currentIdx === 0}
+              style={{ padding: "4px 10px" }}
+            >
+              ◀
+            </button>
+            <button
+              onClick={() => {
+                if (playing) {
+                  setPlaying(false);
+                } else {
+                  if (currentIdx >= frames.length - 1) setCurrentIdx(0);
+                  setPlaying(true);
+                }
+              }}
+              disabled={frames.length < 2}
+              style={{ padding: "4px 14px", fontWeight: 700 }}
+            >
+              {playing ? "⏸" : "▶"}
+            </button>
+            <button
+              onClick={() =>
+                setCurrentIdx(Math.min(frames.length - 1, currentIdx + 1))
+              }
+              disabled={currentIdx >= frames.length - 1}
+              style={{ padding: "4px 10px" }}
+            >
+              ▶
+            </button>
+            <button
+              onClick={() => setCurrentIdx(frames.length - 1)}
+              disabled={currentIdx >= frames.length - 1}
+              style={{ padding: "4px 10px" }}
+            >
+              ⏭
+            </button>
+
+            <input
+              type="range"
+              min={0}
+              max={frames.length - 1}
+              value={currentIdx}
+              onChange={(e) => {
+                setPlaying(false);
+                setCurrentIdx(Number(e.target.value));
+              }}
+              style={{ flex: 1 }}
+            />
+
+            <span style={{ fontSize: 13, minWidth: 90, textAlign: "right" }}>
+              {currentIdx + 1} / {frames.length}
+            </span>
+          </div>
+
+          {/* Frame info */}
+          {currentFrame && (
+            <div style={{ fontSize: 13, color: "#555" }}>
+              Estimated count: <strong>{currentFrame.count_total}</strong>
+              {" — "}
+              Frame {currentFrame.frame_index + 1}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!hasFrames && !isProcessing && (
+        <div style={{ color: "#999", textAlign: "center", padding: 40 }}>
+          No frames yet. Upload a video to get started.
+        </div>
+      )}
     </div>
   );
 }

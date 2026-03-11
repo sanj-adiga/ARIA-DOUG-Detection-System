@@ -956,8 +956,7 @@ def _process_frame_csrnet(frame_bgr):
     """Run CSRNetLite on a single BGR frame, return blended overlay BGR image.
 
     Mirrors the preprocessing and overlay logic from infer_video.py exactly.
-    Resizes large frames down before inference for speed, then overlays onto
-    the original resolution.
+    Runs inference at full resolution (no downscaling) so counts are accurate.
     """
     import cv2
     import numpy as np
@@ -967,28 +966,17 @@ def _process_frame_csrnet(frame_bgr):
     if model is None:
         return frame_bgr, 0.0
 
-    origH, origW = frame_bgr.shape[:2]
+    H, W = frame_bgr.shape[:2]
 
-    # Downscale large frames for inference speed
-    long_side = max(origH, origW)
-    if long_side > _INFER_MAX_SIDE:
-        scale = _INFER_MAX_SIDE / long_side
-        small = cv2.resize(frame_bgr, (int(origW * scale), int(origH * scale)),
-                           interpolation=cv2.INTER_AREA)
-    else:
-        small = frame_bgr
-
-    H, W = small.shape[:2]
-
-    # Pad to multiple of 4 (model output stride)
+    # Pad to multiple of 4 (model output stride) — matches infer_video.py
     pad_h = (4 - H % 4) % 4
     pad_w = (4 - W % 4) % 4
     if pad_h > 0 or pad_w > 0:
-        padded = cv2.copyMakeBorder(small, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+        padded = cv2.copyMakeBorder(frame_bgr, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
     else:
-        padded = small
+        padded = frame_bgr
 
-    # Preprocess: BGR→RGB, /255, ImageNet normalize
+    # Preprocess: BGR→RGB, /255, ImageNet normalize — matches infer_video.py
     img_rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     mean = np.array(_IMAGENET_MEAN, dtype=np.float32)
     std = np.array(_IMAGENET_STD, dtype=np.float32)
@@ -1006,10 +994,12 @@ def _process_frame_csrnet(frame_bgr):
     dw = W // 4
     density = density[:dh, :dw]
 
+    # Person count from raw density (before any visualization transforms)
+    count = float(np.clip(density, 0, None).sum())
+
     # --- Heatmap overlay (matches infer_video.py make_heatmap_overlay) ---
-    # Resize density to original frame size (not the small inference size)
-    density = np.clip(density, 0, None)
-    density_resized = cv2.resize(density, (origW, origH), interpolation=cv2.INTER_CUBIC)
+    density_clipped = np.clip(density, 0, None)
+    density_resized = cv2.resize(density_clipped, (W, H), interpolation=cv2.INTER_CUBIC)
     density_resized = np.clip(density_resized, 0, None)
 
     # Gaussian blur to spread crowd blobs
@@ -1020,7 +1010,7 @@ def _process_frame_csrnet(frame_bgr):
     if d_max > 1e-6:
         norm_f = (density_resized / d_max).astype(np.float32)
     else:
-        norm_f = np.zeros((origH, origW), dtype=np.float32)
+        norm_f = np.zeros((H, W), dtype=np.float32)
 
     # Gamma < 1 spreads the red blobs wider
     norm_f = np.power(norm_f, 0.5)
@@ -1046,9 +1036,6 @@ def _process_frame_csrnet(frame_bgr):
     blended = frame_f * (1.0 - per_pixel_alpha) + heatmap_color * per_pixel_alpha
 
     result = np.clip(blended, 0, 255).astype(np.uint8)
-
-    # Compute estimated person count from the density map
-    count = float(np.clip(density, 0, None).sum())
 
     return result, count
 
