@@ -3,9 +3,9 @@
  *
  * Two modes selectable via tabs:
  *
- * "Frames" — cycles through pre-generated crowd-density output frames from
- *   crowd_density/outputs/random_tests/ served at /api/density/*.
- *   Auto-advances every 15 s, loops, with manual prev/next and save.
+ * "Video" — upload an MP4 file. The backend extracts frames (~1 fps),
+ *   runs CSRNetLite inference, and stores blended overlay PNGs.
+ *   Auto-advances every 3 s, loops, with manual prev/next.
  *
  * "Live Stream" — connects to the Pi RTSP stream via the backend.
  *   Every 5 s the backend grabs one frame, runs CSRNetLite inference,
@@ -15,7 +15,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Download,
+  Upload,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -25,16 +25,11 @@ import {
 } from "lucide-react";
 
 const API_BASE = "http://localhost:8765";
-const SLIDE_INTERVAL_MS = 15_000;
+const SLIDE_INTERVAL_MS = 3_000;
 const LIVE_INTERVAL_MS = 5_000;
+const POLL_INTERVAL_MS = 5_000;
 
-interface DensityFrame {
-  prefix: string;
-  frameFile: string;
-  heatFile: string;
-}
-
-type Mode = "frames" | "live";
+type Mode = "video" | "live";
 
 interface Props {
   className?: string;
@@ -42,7 +37,7 @@ interface Props {
 
 // ── Root component with mode tabs ─────────────────────────────────────────────
 const CrowdDensitySlideshow: React.FC<Props> = ({ className = "" }) => {
-  const [mode, setMode] = useState<Mode>("frames");
+  const [mode, setMode] = useState<Mode>("video");
 
   return (
     <div className={`h-full flex flex-col gap-1.5 ${className}`}>
@@ -50,14 +45,15 @@ const CrowdDensitySlideshow: React.FC<Props> = ({ className = "" }) => {
       <div className="flex gap-1 shrink-0">
         <button
           type="button"
-          onClick={() => setMode("frames")}
-          className={`flex-1 text-[10px] tracking-wider uppercase py-0.5 rounded hud-border transition-colors ${
-            mode === "frames"
+          onClick={() => setMode("video")}
+          className={`flex-1 text-[10px] tracking-wider uppercase py-0.5 rounded hud-border transition-colors flex items-center justify-center gap-1 ${
+            mode === "video"
               ? "bg-primary/20 text-foreground"
               : "bg-card/30 text-muted-foreground hover:bg-card/50"
           }`}
         >
-          Frames
+          <Upload size={9} />
+          Video
         </button>
         <button
           type="button"
@@ -73,55 +69,119 @@ const CrowdDensitySlideshow: React.FC<Props> = ({ className = "" }) => {
         </button>
       </div>
 
-      {mode === "frames" ? <SlideshowPane /> : <LivePane />}
+      {mode === "video" ? <VideoPane /> : <LivePane />}
     </div>
   );
 };
 
-// ── Slideshow pane ────────────────────────────────────────────────────────────
-const SlideshowPane: React.FC = () => {
-  const [frames, setFrames] = useState<DensityFrame[]>([]);
+// ── Video upload + slideshow pane ─────────────────────────────────────────────
+const VideoPane: React.FC = () => {
+  const [frames, setFrames] = useState<string[]>([]);
   const [idx, setIdx] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [processedCount, setProcessedCount] = useState(0);
+  const [totalEstimate, setTotalEstimate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError(null);
-
-    fetch(`${API_BASE}/api/density/frames`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (!alive) return;
-        if (data.ok && Array.isArray(data.frames) && data.frames.length > 0) {
-          setFrames(data.frames);
-          setIdx(0);
-        } else {
-          setError("No density frames found. Run test_random_frames.py first.");
-        }
-      })
-      .catch((e) => {
-        if (!alive) return;
-        setError(`Could not reach density API: ${e.message}`);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-
-    return () => {
-      alive = false;
-    };
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
   }, []);
 
+  // Poll for new frames & processing status
+  const pollFrames = useCallback(async () => {
+    try {
+      const [framesRes, statusRes] = await Promise.all([
+        fetch(`${API_BASE}/api/density/video/frames`),
+        fetch(`${API_BASE}/api/density/video/status`),
+      ]);
+
+      const framesData = await framesRes.json();
+      const statusData = await statusRes.json();
+
+      if (framesData.ok && Array.isArray(framesData.frames)) {
+        setFrames(framesData.frames);
+        setProcessedCount(framesData.frames.length);
+      }
+
+      if (statusData.ok) {
+        setTotalEstimate(statusData.total_frames);
+
+        if (statusData.error) {
+          setError(statusData.error);
+        }
+
+        // Processing finished
+        if (!statusData.processing) {
+          setProcessing(false);
+          setUploading(false);
+          return true; // signal to stop polling
+        }
+      }
+    } catch {
+      // Silently retry on next tick
+    }
+    return false;
+  }, []);
+
+  const startPolling = useCallback(() => {
+    stopPolling();
+    // Poll immediately, then on interval
+    pollFrames().then((done) => {
+      if (done) return; // already finished, no need for interval
+      pollRef.current = setInterval(async () => {
+        const finished = await pollFrames();
+        if (finished) stopPolling();
+      }, POLL_INTERVAL_MS);
+    });
+  }, [pollFrames, stopPolling]);
+
+  // Check for existing processed frames on mount (and check if a job is running)
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const [framesRes, statusRes] = await Promise.all([
+          fetch(`${API_BASE}/api/density/video/frames`),
+          fetch(`${API_BASE}/api/density/video/status`),
+        ]);
+        if (!alive) return;
+
+        const framesData = await framesRes.json();
+        const statusData = await statusRes.json();
+
+        if (framesData.ok && Array.isArray(framesData.frames) && framesData.frames.length > 0) {
+          setFrames(framesData.frames);
+          setProcessedCount(framesData.frames.length);
+          setIdx(0);
+        }
+
+        if (statusData.ok && statusData.processing) {
+          setProcessing(true);
+          setTotalEstimate(statusData.total_frames);
+          startPolling();
+        }
+      } catch {
+        // Server not up yet — no-op
+      }
+    })();
+    return () => {
+      alive = false;
+      stopPolling();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-advance timer
   useEffect(() => {
     if (frames.length === 0) return;
     timerRef.current = setInterval(() => {
       setIdx((prev) => (prev + 1) % frames.length);
-      setSaveMsg(null);
     }, SLIDE_INTERVAL_MS);
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -131,80 +191,145 @@ const SlideshowPane: React.FC = () => {
   const goTo = useCallback(
     (delta: number) => {
       if (frames.length === 0) return;
-      setSaveMsg(null);
       setIdx((prev) => (prev + delta + frames.length) % frames.length);
       if (timerRef.current) clearInterval(timerRef.current);
       timerRef.current = setInterval(() => {
         setIdx((p) => (p + 1) % frames.length);
-        setSaveMsg(null);
       }, SLIDE_INTERVAL_MS);
     },
     [frames.length]
   );
 
-  const handleSave = useCallback(async () => {
-    if (frames.length === 0) return;
-    const frame = frames[idx];
-    setSaving(true);
-    setSaveMsg(null);
+  const handleUpload = useCallback(async (file: File) => {
+    setUploading(true);
+    setProcessing(true);
+    setError(null);
+    setFrames([]);
+    setIdx(0);
+    setProcessedCount(0);
+    setTotalEstimate(null);
+
     try {
-      const res = await fetch(
-        `${API_BASE}/api/density/save/${encodeURIComponent(frame.prefix)}`,
-        { method: "POST" }
-      );
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch(`${API_BASE}/api/density/video/upload`, {
+        method: "POST",
+        body: formData,
+      });
       const data = await res.json();
-      setSaveMsg(data.ok ? `Saved: ${data.saved}` : "Save failed.");
+
+      if (!res.ok || !data.ok) {
+        throw new Error(data.detail || "Upload failed");
+      }
+
+      // Upload accepted — start polling for frames as they are processed
+      setUploading(false);
+      startPolling();
     } catch (e: unknown) {
-      setSaveMsg(`Error: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSaving(false);
+      setError(e instanceof Error ? e.message : String(e));
+      setUploading(false);
+      setProcessing(false);
     }
-  }, [frames, idx]);
+  }, [startPolling]);
 
-  const current = frames[idx] ?? null;
+  const onFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) handleUpload(file);
+      // Reset input so re-selecting the same file triggers onChange
+      e.target.value = "";
+    },
+    [handleUpload]
+  );
 
-  if (loading) {
+  const currentFrame = frames[idx] ?? null;
+
+  // Uploading (before backend accepted) — full spinner
+  if (uploading && frames.length === 0) {
     return (
       <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-2 text-muted-foreground">
         <Loader2 className="animate-spin" size={22} />
-        <span className="text-xs tracking-wider">Loading density frames…</span>
+        <span className="text-xs tracking-wider">
+          Uploading video…
+        </span>
       </div>
     );
   }
 
-  if (error || !current) {
+  // Processing with no frames yet — waiting for first frame
+  if (processing && frames.length === 0) {
     return (
-      <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-2 text-muted-foreground px-3 text-center">
-        <span className="text-xs text-red-400/80">{error ?? "No frames available."}</span>
+      <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-2 text-muted-foreground">
+        <Loader2 className="animate-spin" size={22} />
+        <span className="text-xs tracking-wider">
+          Processing video with CSRNet…
+        </span>
+        <span className="text-[10px] text-muted-foreground/60">
+          {totalEstimate
+            ? `${processedCount} / ${totalEstimate} frames processed`
+            : processedCount > 0
+              ? `${processedCount} frames processed`
+              : "Waiting for first frame…"}
+        </span>
       </div>
     );
   }
 
-  const frameUrl = `${API_BASE}/api/density/img/${encodeURIComponent(current.frameFile)}`;
-  const heatUrl  = `${API_BASE}/api/density/img/${encodeURIComponent(current.heatFile)}`;
+  // No frames yet — show upload prompt
+  if (frames.length === 0) {
+    return (
+      <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+        <Upload size={28} className="opacity-40" />
+        <span className="text-[11px] tracking-wider text-center px-4">
+          Upload an MP4 video for crowd density analysis
+        </span>
+        {error && (
+          <span className="text-[10px] text-red-400/80 text-center px-4">{error}</span>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/mp4,.mp4"
+          onChange={onFileChange}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="hud-border bg-primary/20 hover:bg-primary/30 text-foreground rounded px-3 py-1.5 text-[11px] tracking-wider uppercase flex items-center gap-1.5 transition-colors"
+        >
+          <Upload size={12} />
+          Select MP4 File
+        </button>
+      </div>
+    );
+  }
+
+  // Show processed frames slideshow
+  const frameUrl = `${API_BASE}/api/density/video/frame/${encodeURIComponent(currentFrame!)}`;
 
   return (
     <>
-      {/* Image stack */}
+      {/* Image display */}
       <div className="relative flex-1 rounded-lg overflow-hidden bg-black/60 min-h-0">
         <img
-          key={`frame-${idx}`}
+          key={`vframe-${idx}`}
           src={frameUrl}
-          alt="Original crowd frame"
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ opacity: 0.55 }}
+          alt="Density overlay frame"
+          className="absolute inset-0 w-full h-full object-contain"
           draggable={false}
         />
-        <img
-          key={`heat-${idx}`}
-          src={heatUrl}
-          alt="Density heatmap"
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ opacity: 0.82, mixBlendMode: "screen" }}
-          draggable={false}
-        />
-        <div className="absolute top-1.5 left-2 text-[10px] font-mono bg-black/60 text-foreground/80 px-1.5 py-0.5 rounded">
-          {idx + 1} / {frames.length}
+        <div className="absolute top-1.5 left-2 text-[10px] font-mono bg-black/60 text-foreground/80 px-1.5 py-0.5 rounded flex items-center gap-1.5">
+          <span>{idx + 1} / {frames.length}</span>
+          {processing && (
+            <span className="flex items-center gap-1 text-yellow-400">
+              <Loader2 className="animate-spin" size={9} />
+              {totalEstimate
+                ? `Processing ${processedCount}/${totalEstimate}`
+                : `Processing… ${processedCount} ready`}
+            </span>
+          )}
         </div>
         <ProgressBar key={`pb-${idx}`} durationMs={SLIDE_INTERVAL_MS} />
       </div>
@@ -220,17 +345,23 @@ const SlideshowPane: React.FC = () => {
           <ChevronLeft size={14} />
         </button>
         <span className="flex-1 text-[10px] font-mono text-muted-foreground truncate leading-none">
-          {current.prefix}
+          {currentFrame}
         </span>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/mp4,.mp4"
+          onChange={onFileChange}
+          className="hidden"
+        />
         <button
           type="button"
-          onClick={handleSave}
-          disabled={saving}
-          className="hud-border bg-card/50 rounded px-2 py-1 text-[10px] tracking-wider uppercase flex items-center gap-1 hover:bg-card/70 transition-colors disabled:opacity-50"
-          title="Save overlay image"
+          onClick={() => fileInputRef.current?.click()}
+          className="hud-border bg-card/50 rounded px-2 py-1 text-[10px] tracking-wider uppercase flex items-center gap-1 hover:bg-card/70 transition-colors"
+          title="Upload new video"
         >
-          {saving ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
-          Save
+          <Upload size={11} />
+          New Video
         </button>
         <button
           type="button"
@@ -242,8 +373,8 @@ const SlideshowPane: React.FC = () => {
         </button>
       </div>
 
-      {saveMsg && (
-        <div className="text-[10px] text-green-400/80 truncate shrink-0">{saveMsg}</div>
+      {error && (
+        <div className="text-[10px] text-red-400/80 truncate shrink-0">{error}</div>
       )}
     </>
   );
@@ -338,7 +469,7 @@ const LivePane: React.FC = () => {
           <img
             src={imgSrc}
             alt="Live crowd density overlay"
-            className="absolute inset-0 w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-contain"
             draggable={false}
           />
         ) : (
