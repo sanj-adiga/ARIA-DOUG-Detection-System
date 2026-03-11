@@ -10,12 +10,15 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 
+type WaypointType = "waypoint" | "takeoff" | "land";
+
 type Waypoint = {
   id: string;
   lat: number;
   lon: number;
   alt: number; // meters (relative)
   speed: number; // m/s (speed from this WP to the next)
+  type: WaypointType;
 };
 
 type Props = {
@@ -49,8 +52,14 @@ function RecenterOnOpen({
 }) {
   const map = useMap();
 
+  // Only recenter the map the first time the modal is opened
+  const hasCenteredRef = React.useRef(false);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hasCenteredRef.current = false;
+      return;
+    }
+    if (hasCenteredRef.current) return;
 
     // Guard against bad/default coordinates if your telemetry hasn’t arrived yet
     const [lat, lon] = center;
@@ -58,8 +67,8 @@ function RecenterOnOpen({
     if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) return;
 
     map.setView(center, zoom, { animate: false });
-    // If tiles render blank sometimes when opening a modal, this helps:
     setTimeout(() => map.invalidateSize(), 0);
+    hasCenteredRef.current = true;
   }, [isOpen, center[0], center[1], zoom, map]);
 
   return null;
@@ -130,21 +139,28 @@ export default function MissionConfigurator({
 
   const centerTuple: [number, number] = useMemo(
     () => [center.latitude, center.longitude],
-    [center.latitude, center.longitude]
+    [center.latitude, center.longitude],
   );
 
   const addWaypoint = useCallback(
-    (lat: number, lon: number, alt?: number, speed?: number) => {
+    (
+      lat: number,
+      lon: number,
+      alt?: number,
+      speed?: number,
+      type: WaypointType = "waypoint",
+    ) => {
       const wp: Waypoint = {
         id: `wp-${Date.now()}-${Math.random().toString(16).slice(2)}`,
         lat,
         lon,
         alt: alt ?? defaultAlt,
         speed: speed ?? fallbackSpeed,
+        type,
       };
       setWaypoints((prev) => [...prev, wp]);
     },
-    [defaultAlt, fallbackSpeed]
+    [defaultAlt, fallbackSpeed],
   );
 
   const addManual = useCallback(() => {
@@ -153,7 +169,11 @@ export default function MissionConfigurator({
     const alt = Number(manualAlt);
     const speed = Number(manualSpeed);
 
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(alt)) {
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      !Number.isFinite(alt)
+    ) {
       alert("Please enter valid numeric lat/lon/alt.");
       return;
     }
@@ -167,6 +187,50 @@ export default function MissionConfigurator({
     setManualLat("");
     setManualLon("");
   }, [manualLat, manualLon, manualAlt, manualSpeed, addWaypoint]);
+
+  const addTakeoff = useCallback(() => {
+    const lat = center.latitude;
+    const lon = center.longitude;
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001)
+    ) {
+      alert("No valid drone GPS position available.");
+      return;
+    }
+    const wp: Waypoint = {
+      id: `wp-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      lat,
+      lon,
+      alt: fallbackAlt,
+      speed: fallbackSpeed,
+      type: "takeoff",
+    };
+    setWaypoints((prev) => [wp, ...prev]);
+  }, [center.latitude, center.longitude, fallbackAlt, fallbackSpeed]);
+
+  const addLand = useCallback(() => {
+    const lat = center.latitude;
+    const lon = center.longitude;
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001)
+    ) {
+      alert("No valid drone GPS position available.");
+      return;
+    }
+    const wp: Waypoint = {
+      id: `wp-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      lat,
+      lon,
+      alt: 0,
+      speed: fallbackSpeed,
+      type: "land",
+    };
+    setWaypoints((prev) => [...prev, wp]);
+  }, [center.latitude, center.longitude, fallbackSpeed]);
 
   const removeWaypoint = useCallback((id: string) => {
     setWaypoints((prev) => prev.filter((w) => w.id !== id));
@@ -186,6 +250,7 @@ export default function MissionConfigurator({
         hold: 0,
         acceptanceRadius: 0,
         speed: w.speed,
+        type: w.type ?? "waypoint",
       })),
     };
   }, [waypoints, defaultAlt]);
@@ -197,7 +262,8 @@ export default function MissionConfigurator({
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (!res.ok || data?.ok === false)
+      throw new Error(data?.error || `HTTP ${res.status}`);
     return data;
   }
 
@@ -206,7 +272,9 @@ export default function MissionConfigurator({
     setStatus("Uploading mission…");
     try {
       const out = await post("/mission/upload", missionPayload);
-      setStatus(`Upload OK. Items: ${out.count ?? missionPayload.waypoints.length}`);
+      setStatus(
+        `Upload OK. Items: ${out.count ?? missionPayload.waypoints.length}`,
+      );
     } catch (e: any) {
       setStatus(`Upload failed: ${e?.message || e}`);
     } finally {
@@ -253,6 +321,42 @@ export default function MissionConfigurator({
     }
   };
 
+  const onPull = async () => {
+    setBusy(true);
+    setStatus("Pulling mission from Pixhawk…");
+    try {
+      const res = await fetch(`${apiBaseUrl}/mission/download`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || data?.detail || `HTTP ${res.status}`);
+      }
+
+      const pulledWps: Waypoint[] = (data.waypoints ?? []).map((w: any) => ({
+        id: `wp-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        lat: w.lat,
+        lon: w.lon,
+        alt: w.alt ?? defaultAlt,
+        speed: w.speed > 0 ? w.speed : fallbackSpeed,
+        type: (w.type as WaypointType) ?? "waypoint",
+      }));
+
+      setWaypoints(pulledWps);
+
+      if (pulledWps.length > 0) {
+        setManualAlt(String(pulledWps[0].alt));
+        setManualSpeed(String(pulledWps[0].speed));
+      }
+
+      setStatus(
+        `Pulled ${pulledWps.length} waypoint(s) from Pixhawk (${data.total_on_fc ?? "?"} total on FC).`,
+      );
+    } catch (e: any) {
+      setStatus(`Pull failed: ${e?.message || e}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -287,36 +391,70 @@ export default function MissionConfigurator({
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-3 p-3">
             {/* Map (2/3 on large screens) */}
             <div className="lg:col-span-2 hud-border bg-background/30 rounded-xl overflow-hidden">
-              <MapContainer center={centerTuple} zoom={17} style={{ width: "100%", height: "100%" }}>
+              <MapContainer
+                center={centerTuple}
+                zoom={17}
+                style={{ width: "100%", height: "100%" }}
+              >
                 {/* NEW: recenter when opened */}
-                <RecenterOnOpen isOpen={isOpen} center={centerTuple} zoom={17} />
+                <RecenterOnOpen
+                  isOpen={isOpen}
+                  center={centerTuple}
+                  zoom={17}
+                />
 
-                <ClickToAdd onAdd={(lat, lon) => addWaypoint(lat, lon, fallbackAlt, fallbackSpeed)} />
+                <ClickToAdd
+                  onAdd={(lat, lon) =>
+                    addWaypoint(lat, lon, fallbackAlt, fallbackSpeed)
+                  }
+                />
                 <TileLayer url={tileUrl} noWrap />
-                
+
                 {Number.isFinite(centerTuple[0]) &&
                   Number.isFinite(centerTuple[1]) &&
-                  !(Math.abs(centerTuple[0]) < 0.0001 && Math.abs(centerTuple[1]) < 0.0001) && (
+                  !(
+                    Math.abs(centerTuple[0]) < 0.0001 &&
+                    Math.abs(centerTuple[1]) < 0.0001
+                  ) && (
                     <Marker position={centerTuple} icon={droneIcon()}>
                       <Popup>
                         <div style={{ fontSize: 12 }}>
-                          <div><b>Drone (current)</b></div>
-                          <div>{centerTuple[0].toFixed(6)}, {centerTuple[1].toFixed(6)}</div>
+                          <div>
+                            <b>Drone (current)</b>
+                          </div>
+                          <div>
+                            {centerTuple[0].toFixed(6)},{" "}
+                            {centerTuple[1].toFixed(6)}
+                          </div>
                         </div>
                       </Popup>
                     </Marker>
                   )}
 
                 {waypoints.length >= 2 && (
-                  <Polyline positions={waypoints.map((w) => [w.lat, w.lon] as [number, number])} />
+                  <Polyline
+                    positions={waypoints.map(
+                      (w) => [w.lat, w.lon] as [number, number],
+                    )}
+                  />
                 )}
 
                 {waypoints.map((w, i) => (
-                  <Marker key={w.id} position={[w.lat, w.lon]} icon={waypointIcon(i)}>
+                  <Marker
+                    key={w.id}
+                    position={[w.lat, w.lon]}
+                    icon={waypointIcon(i)}
+                  >
                     <Popup>
                       <div style={{ fontSize: 12 }}>
                         <div>
-                          <b>Waypoint {i + 1}</b>
+                          <b>
+                            {w.type === "takeoff"
+                              ? `Takeoff (${i + 1})`
+                              : w.type === "land"
+                                ? `RTL + Land (${i + 1})`
+                                : `Waypoint ${i + 1}`}
+                          </b>
                         </div>
                         <div>
                           {w.lat.toFixed(6)}, {w.lon.toFixed(6)}
@@ -339,30 +477,50 @@ export default function MissionConfigurator({
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
-                  <input
-                    className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
-                    placeholder="Lat"
-                    value={manualLat}
-                    onChange={(e) => setManualLat(e.target.value)}
-                  />
-                  <input
-                    className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
-                    placeholder="Lon"
-                    value={manualLon}
-                    onChange={(e) => setManualLon(e.target.value)}
-                  />
-                  <input
-                    className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
-                    placeholder="Alt(m)"
-                    value={manualAlt}
-                    onChange={(e) => setManualAlt(e.target.value)}
-                  />
-                  <input
-                    className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
-                    placeholder="Speed(m/s)"
-                    value={manualSpeed}
-                    onChange={(e) => setManualSpeed(e.target.value)}
-                  />
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] tracking-wider uppercase text-muted-foreground">
+                      Latitude
+                    </label>
+                    <input
+                      className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
+                      placeholder="Lat"
+                      value={manualLat}
+                      onChange={(e) => setManualLat(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] tracking-wider uppercase text-muted-foreground">
+                      Longitude
+                    </label>
+                    <input
+                      className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
+                      placeholder="Lon"
+                      value={manualLon}
+                      onChange={(e) => setManualLon(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] tracking-wider uppercase text-muted-foreground">
+                      Alt (m)
+                    </label>
+                    <input
+                      className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
+                      placeholder="Alt(m)"
+                      value={manualAlt}
+                      onChange={(e) => setManualAlt(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] tracking-wider uppercase text-muted-foreground">
+                      Speed (m/s)
+                    </label>
+                    <input
+                      className="bg-background/40 hud-border rounded-md px-2 py-2 text-sm"
+                      placeholder="Speed(m/s)"
+                      value={manualSpeed}
+                      onChange={(e) => setManualSpeed(e.target.value)}
+                    />
+                  </div>
                 </div>
 
                 <button
@@ -372,6 +530,23 @@ export default function MissionConfigurator({
                 >
                   Add
                 </button>
+
+                <div className="grid grid-cols-2 gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={addTakeoff}
+                    className="bg-emerald-900/40 hover:bg-emerald-800/50 transition rounded-lg hud-border px-3 py-2 text-xs tracking-widest uppercase text-emerald-300"
+                  >
+                    + Takeoff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addLand}
+                    className="bg-amber-900/40 hover:bg-amber-800/50 transition rounded-lg hud-border px-3 py-2 text-xs tracking-widest uppercase text-amber-300"
+                  >
+                    + RTL &amp; Land
+                  </button>
+                </div>
               </div>
 
               {/* Waypoint list */}
@@ -391,13 +566,28 @@ export default function MissionConfigurator({
 
                 <div className="space-y-2 overflow-auto max-h-[38vh] pr-1">
                   {waypoints.length === 0 ? (
-                    <div className="text-sm text-muted-foreground">No waypoints yet. Click on the map to add.</div>
+                    <div className="text-sm text-muted-foreground">
+                      No waypoints yet. Click on the map to add.
+                    </div>
                   ) : (
                     waypoints.map((w, idx) => (
-                      <div key={w.id} className="hud-border rounded-lg bg-background/40 p-2">
+                      <div
+                        key={w.id}
+                        className="hud-border rounded-lg bg-background/40 p-2"
+                      >
                         <div className="flex justify-between text-xs text-muted-foreground">
-                          <span>WP {idx + 1}</span>
-                          <button className="hover:text-foreground" onClick={() => removeWaypoint(w.id)} type="button">
+                          <span>
+                            {w.type === "takeoff"
+                              ? `TAKEOFF (${idx + 1})`
+                              : w.type === "land"
+                                ? `RTL + LAND (${idx + 1})`
+                                : `WP ${idx + 1}`}
+                          </span>
+                          <button
+                            className="hover:text-foreground"
+                            onClick={() => removeWaypoint(w.id)}
+                            type="button"
+                          >
                             Remove
                           </button>
                         </div>
@@ -405,7 +595,8 @@ export default function MissionConfigurator({
                           {w.lat.toFixed(6)}, {w.lon.toFixed(6)}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          Alt: {w.alt.toFixed(1)} m • Speed: {w.speed.toFixed(1)} m/s
+                          Alt: {w.alt.toFixed(1)} m • Speed:{" "}
+                          {w.speed.toFixed(1)} m/s
                         </div>
                       </div>
                     ))
@@ -415,7 +606,9 @@ export default function MissionConfigurator({
 
               {/* Mission controls */}
               <div className="hud-border bg-background/30 rounded-xl p-3">
-                <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">Mission controls</div>
+                <div className="text-xs tracking-widest uppercase text-muted-foreground mb-2">
+                  Mission controls
+                </div>
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -425,6 +618,15 @@ export default function MissionConfigurator({
                     onClick={onUpload}
                   >
                     Upload
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="bg-card/50 hover:bg-card/70 transition rounded-lg hud-border px-3 py-2 text-xs tracking-widest uppercase disabled:opacity-50"
+                    onClick={onPull}
+                  >
+                    Pull from Pixhawk
                   </button>
 
                   <button
@@ -455,7 +657,9 @@ export default function MissionConfigurator({
                   </button>
                 </div>
 
-                <div className="mt-2 text-[11px] text-muted-foreground">{status || "Ready."}</div>
+                <div className="mt-2 text-[11px] text-muted-foreground">
+                  {status || "Ready."}
+                </div>
               </div>
             </div>
           </div>
