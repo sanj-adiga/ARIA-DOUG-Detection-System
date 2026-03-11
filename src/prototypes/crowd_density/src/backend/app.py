@@ -1,46 +1,52 @@
 import os
+import sys
 import time
-import json
 import glob
-import shutil
 import threading
 from dataclasses import dataclass, asdict
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Tuple
 
 import cv2
 import numpy as np
-from PIL import Image
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 import torch
 import torch.nn as nn
-from torchvision import transforms
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 HEATMAP_DIR = os.path.join(DATA_DIR, "heatmaps")
 SAVED_DIR = os.path.join(DATA_DIR, "saved")
-# --------------------------
-DEFAULT_UPDATE_SECONDS = 1.0  # smoothness target per your choice (Option 2)
+UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
+CHECKPOINT_PATH = os.environ.get(
+    "CSRNET_CKPT",
+    os.path.join(PROJECT_ROOT, "checkpoints", "best_csrnet_decent.pt"),
+)
+
 MAX_HISTORY = 200
+MAX_FRAME_HEIGHT = 540  # downscale to 540p max
 
 os.makedirs(HEATMAP_DIR, exist_ok=True)
 os.makedirs(SAVED_DIR, exist_ok=True)
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+# --- Clear old frames on startup (no persistence between restarts) ---
+for f in glob.glob(os.path.join(HEATMAP_DIR, "*.jpg")):
+    try:
+        os.remove(f)
+    except Exception:
+        pass
 
 # -----------------------------
-# Model (CSRNetLite) - imported if available, otherwise fallback
+# Model
 # -----------------------------
 def try_import_model():
-    """
-    Prefer importing your real model definition to avoid drift.
-    Assumes model_csrnet.py is in project root (same level as backend/).
-    """
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    if root not in os.sys.path:
-        os.sys.path.insert(0, root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
     try:
         from model_csrnet import CSRNetLite  # type: ignore
         return CSRNetLite
@@ -50,24 +56,18 @@ def try_import_model():
 CSRNetLiteImported = try_import_model()
 
 class CSRNetLiteFallback(nn.Module):
-    """
-    CSRNet-lite fallback matching model_csrnet.py exactly.
-    """
     def __init__(self):
         super().__init__()
         self.frontend = nn.Sequential(
             nn.Conv2d(3, 64, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(64, 64, 3, padding=1), nn.ReLU(inplace=True),
             nn.MaxPool2d(2),
-
             nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True),
             nn.MaxPool2d(2),
-
             nn.Conv2d(128, 256, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(256, 256, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(256, 256, 3, padding=1), nn.ReLU(inplace=True),
-
             nn.Conv2d(256, 512, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(512, 512, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(512, 512, 3, padding=1), nn.ReLU(inplace=True),
@@ -99,29 +99,95 @@ def build_model() -> nn.Module:
 def now_ms() -> int:
     return int(time.time() * 1000)
 
-def clamp_roi(roi: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
-    x1, y1, x2, y2 = roi
-    x1 = float(max(0.0, min(1.0, x1)))
-    y1 = float(max(0.0, min(1.0, y1)))
-    x2 = float(max(0.0, min(1.0, x2)))
-    y2 = float(max(0.0, min(1.0, y2)))
-    # ensure proper ordering
-    x1, x2 = (x1, x2) if x1 <= x2 else (x2, x1)
-    y1, y2 = (y1, y2) if y1 <= y2 else (y2, y1)
-    # avoid zero-area ROI
-    if abs(x2 - x1) < 1e-6:
-        x2 = min(1.0, x1 + 1e-3)
-    if abs(y2 - y1) < 1e-6:
-        y2 = min(1.0, y1 + 1e-3)
-    return (x1, y1, x2, y2)
+# ImageNet stats — must match training (from infer_video.py reference)
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-def list_image_files(folder: str) -> List[str]:
-    exts = ("*.jpg", "*.jpeg", "*.png", "*.JPG", "*.JPEG", "*.PNG")
-    files: List[str] = []
-    for e in exts:
-        files.extend(glob.glob(os.path.join(folder, e)))
-    files.sort()
-    return files
+
+def preprocess_frame(frame_bgr: np.ndarray) -> torch.Tensor:
+    """Convert BGR frame to ImageNet-normalized RGB tensor (1, 3, H, W).
+    Matches infer_video.py reference exactly."""
+    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    frame_rgb = (frame_rgb - IMAGENET_MEAN) / IMAGENET_STD
+    tensor = torch.from_numpy(frame_rgb).permute(2, 0, 1).unsqueeze(0)
+    return tensor
+
+
+def create_blue_to_red_colormap(gray: np.ndarray) -> np.ndarray:
+    """Custom blue-to-red colormap matching infer_video.py reference."""
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    for i in range(256):
+        ratio = i / 255.0
+        lut[i, 0] = int(255 * (1 - ratio))  # Blue
+        lut[i, 1] = 0                        # Green
+        lut[i, 2] = int(255 * ratio)         # Red
+    return lut[gray]
+
+
+def make_heatmap_overlay(
+    density: np.ndarray,
+    frame_bgr: np.ndarray,
+    alpha: float = 0.5,
+) -> np.ndarray:
+    """Create heatmap overlay matching infer_video.py reference exactly."""
+    h, w = frame_bgr.shape[:2]
+
+    density = np.clip(density, 0, None)
+
+    density_resized = cv2.resize(density, (w, h), interpolation=cv2.INTER_CUBIC)
+    density_resized = np.clip(density_resized, 0, None)
+
+    # Large Gaussian blur to spread crowd blobs
+    density_resized = cv2.GaussianBlur(density_resized, (61, 61), 0)
+
+    d_max = density_resized.max()
+    if d_max > 1e-6:
+        norm_f = (density_resized / d_max).astype(np.float32)
+    else:
+        norm_f = np.zeros((h, w), dtype=np.float32)
+
+    # Gamma < 1 spreads the red blobs wider
+    gamma = 0.5
+    norm_f = np.power(norm_f, gamma)
+
+    heatmap_gray = (norm_f * 255).astype(np.uint8)
+
+    # Blue-to-red colormap
+    heatmap_color = create_blue_to_red_colormap(heatmap_gray).astype(np.float32)
+
+    # Per-pixel alpha blending
+    bg_alpha = 0.40
+    crowd_alpha = 0.85
+    per_pixel_alpha = bg_alpha + norm_f * (crowd_alpha - bg_alpha)
+    per_pixel_alpha = np.stack([per_pixel_alpha] * 3, axis=-1)
+
+    frame_f = frame_bgr.astype(np.float32)
+    blended = frame_f * (1.0 - per_pixel_alpha) + heatmap_color * per_pixel_alpha
+
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def draw_count(frame: np.ndarray, count: float) -> np.ndarray:
+    """Draw estimated person count on the frame with background box."""
+    text = f"Count: {count:.1f}"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 1.0
+    thickness = 2
+    margin = 10
+
+    (tw, th), baseline = cv2.getTextSize(text, font, scale, thickness)
+    x, y = margin, margin + th + margin
+
+    cv2.rectangle(
+        frame,
+        (x - margin, y - th - margin),
+        (x + tw + margin, y + baseline + margin),
+        (0, 0, 0),
+        cv2.FILLED,
+    )
+    cv2.putText(frame, text, (x, y), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+    return frame
+
 
 def enforce_history_limit(folder: str, keep: int) -> None:
     files = sorted(glob.glob(os.path.join(folder, "*.jpg")))
@@ -134,64 +200,6 @@ def enforce_history_limit(folder: str, keep: int) -> None:
         except Exception:
             pass
 
-def overlay_heatmap_on_frame(frame_bgr: np.ndarray, density: np.ndarray, alpha: float = 0.45) -> np.ndarray:
-    """
-    frame_bgr: HxWx3 uint8
-    density: h x w float32 (model output density map)
-    Returns: HxWx3 uint8 overlay (BGR)
-    """
-    H, W = frame_bgr.shape[:2]
-
-    # Normalize density for visualization
-    den = density.copy()
-    den = np.maximum(den, 0.0)
-    den = den - den.min()  # subtract min to maximize contrast
-    den_norm = den
-    maxv = float(den_norm.max()) if den_norm.size else 0.0
-    if maxv > 1e-8:
-        den_norm = den_norm / maxv
-    den_u8 = (den_norm * 255.0).astype(np.uint8)
-
-    # Resize heatmap to original frame size
-    heat = cv2.resize(den_u8, (W, H), interpolation=cv2.INTER_CUBIC)
-    heat_color = cv2.applyColorMap(heat, cv2.COLORMAP_JET)  # BGR
-
-    # Blend
-    overlay = cv2.addWeighted(frame_bgr, 1.0 - alpha, heat_color, alpha, 0.0)
-    return overlay
-
-def roi_sum_on_density(density: np.ndarray, roi_norm: Tuple[float, float, float, float], out_downsample: int = 4) -> float:
-    """
-    density is model output at downsample resolution (typically /4).
-    roi_norm is normalized in original frame coordinates.
-    We map ROI to density coordinates by using normalized fractions directly.
-    """
-    x1, y1, x2, y2 = clamp_roi(roi_norm)
-    h, w = density.shape[:2]
-    ix1 = int(round(x1 * w))
-    ix2 = int(round(x2 * w))
-    iy1 = int(round(y1 * h))
-    iy2 = int(round(y2 * h))
-
-    ix1 = max(0, min(w - 1, ix1))
-    ix2 = max(0, min(w, ix2))
-    iy1 = max(0, min(h - 1, iy1))
-    iy2 = max(0, min(h, iy2))
-
-    if ix2 <= ix1:
-        ix2 = min(w, ix1 + 1)
-    if iy2 <= iy1:
-        iy2 = min(h, iy1 + 1)
-
-    return float(density[iy1:iy2, ix1:ix2].sum())
-
-def draw_roi_box(img_bgr: np.ndarray, roi_norm: Tuple[float, float, float, float]) -> None:
-    H, W = img_bgr.shape[:2]
-    x1, y1, x2, y2 = clamp_roi(roi_norm)
-    p1 = (int(x1 * W), int(y1 * H))
-    p2 = (int(x2 * W), int(y2 * H))
-    cv2.rectangle(img_bgr, p1, p2, (0, 255, 255), 2)  # yellow
-    cv2.putText(img_bgr, "ROI", (p1[0], max(20, p1[1] - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
 # -----------------------------
 # Shared State
@@ -202,225 +210,192 @@ class HeatmapRecord:
     ts_ms: int
     filename: str
     count_total: float
-    count_roi: float
-    roi: Tuple[float, float, float, float]
-    source: str  # "webcam" or "demo"
+    source: str
+    frame_index: int = 0
     note: Optional[str] = None
 
 class AppState:
     def __init__(self):
         self.lock = threading.Lock()
-        self.running = False
-        self.last_record: Optional[HeatmapRecord] = None
-        self.history: List[HeatmapRecord] = []
-
-        self.roi = (0.1, 0.1, 0.9, 0.9)  # default ROI
-        self.source = "webcam"
-        self.webcam_index = 0
-
-        self.demo_folder = os.path.abspath(os.path.join(DATA_DIR, "demo_images"))
-        os.makedirs(self.demo_folder, exist_ok=True)
-        self.demo_files: List[str] = []
-        self.demo_idx = 0
-        self.demo_interval_seconds = 5.0
-        self._demo_last_switch = 0.0
-
-        self.update_seconds = DEFAULT_UPDATE_SECONDS
-
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        self.ckpt_path = os.environ.get("CSRNET_CKPT", "").strip()
+        # Upload job state
+        self.job_id: Optional[str] = None
+        self.job_status: str = "idle"  # idle | processing | done | error
+        self.job_total_frames: int = 0
+        self.job_processed_frames: int = 0
+        self.job_error: Optional[str] = None
+
+        # Heatmap records produced by current job
+        self.records: List[HeatmapRecord] = []
 
 state = AppState()
 
 # -----------------------------
-# Inference Worker
+# Model singleton (loaded once)
 # -----------------------------
-class InferenceWorker(threading.Thread):
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.stop_event = threading.Event()
-        self.model = build_model()
-        self.model.eval()
+_model: Optional[nn.Module] = None
+_model_lock = threading.Lock()
 
-        # load checkpoint if provided
-        if state.ckpt_path and os.path.exists(state.ckpt_path):
-            sd = torch.load(state.ckpt_path, map_location="cpu")
-            # allow either raw state_dict or dict wrapper
+def get_model() -> nn.Module:
+    global _model
+    if _model is not None:
+        return _model
+    with _model_lock:
+        if _model is not None:
+            return _model
+        model = build_model()
+        print(f"[CrowdDensity] Model class: {type(model).__name__}")
+        ckpt = CHECKPOINT_PATH
+        print(f"[CrowdDensity] Checkpoint path: {ckpt}")
+        print(f"[CrowdDensity] Checkpoint exists: {os.path.exists(ckpt)}")
+        if ckpt and os.path.exists(ckpt):
+            sd = torch.load(ckpt, map_location="cpu", weights_only=True)
             if isinstance(sd, dict) and "state_dict" in sd:
                 sd = sd["state_dict"]
-            try:
-                self.model.load_state_dict(sd, strict=True)
-            except Exception:
-                # Some training scripts may have prefixes; try to strip common ones.
-                fixed = {}
-                for k, v in sd.items():
-                    nk = k
-                    for prefix in ("module.", "model."):
-                        if nk.startswith(prefix):
-                            nk = nk[len(prefix):]
-                    fixed[nk] = v
-                self.model.load_state_dict(fixed, strict=True)
+            # Strip common prefixes (module., model.)
+            cleaned = {}
+            for k, v in sd.items():
+                nk = k
+                for prefix in ("module.", "model."):
+                    if nk.startswith(prefix):
+                        nk = nk[len(prefix):]
+                cleaned[nk] = v
+            model.load_state_dict(cleaned, strict=True)
+            print(f"[CrowdDensity] Loaded {len(cleaned)} weight tensors from checkpoint")
+        else:
+            print(f"[CrowdDensity] WARNING: checkpoint not found at {ckpt}")
+        model.to(state.device).eval()
+        print(f"[CrowdDensity] Model on device: {state.device}")
+        _model = model
+        return _model
 
-        self.model.to(state.device)
 
-        self.pre = transforms.Compose([
-            transforms.ToTensor(),  # converts [0,255] uint8 -> [0,1] float, matching training
-        ])
+# -----------------------------
+# Video processing (background)
+# -----------------------------
+def process_video_background(video_path: str, job_id: str, skip_frames: int = 0):
+    """Process an uploaded video in a background thread."""
+    try:
+        model = get_model()
+        device = state.device
 
-        self.cap: Optional[cv2.VideoCapture] = None
-
-    def get_frame(self) -> Optional[np.ndarray]:
-        """
-        Returns frame in BGR uint8 (H,W,3)
-        """
-        with state.lock:
-            source = state.source
-
-        if source == "webcam":
-            if self.cap is None or not self.cap.isOpened():
-                with state.lock:
-                    idx = state.webcam_index
-                self.cap = cv2.VideoCapture(idx)
-                # try to reduce buffering where supported
-                try:
-                    self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                except Exception:
-                    pass
-
-            ok, frame = self.cap.read()
-            if not ok:
-                return None
-            return frame
-
-        # demo mode: loop images folder every 5 seconds
-        with state.lock:
-            demo_folder = state.demo_folder
-            interval = state.demo_interval_seconds
-
-        if not state.demo_files:
-            state.demo_files = list_image_files(demo_folder)
-            state.demo_idx = 0
-            state._demo_last_switch = 0.0
-
-        if not state.demo_files:
-            # no files in demo folder
-            return None
-
-        t = time.time()
-        if (t - state._demo_last_switch) >= interval:
-            state._demo_last_switch = t
-            state.demo_idx = (state.demo_idx + 1) % len(state.demo_files)
-
-        path = state.demo_files[state.demo_idx]
-        img = cv2.imread(path, cv2.IMREAD_COLOR)
-        return img
-
-    @torch.no_grad()
-    def infer_density(self, frame_bgr: np.ndarray) -> Tuple[np.ndarray, float]:
-        """
-        Runs model and returns:
-          density_map (h,w float32)
-          total_count (float)
-        """
-        # Optional resize to a reasonable max for speed (keeps aspect)
-        H, W = frame_bgr.shape[:2]
-        max_side = 960
-        scale = 1.0
-        if max(H, W) > max_side:
-            scale = max_side / float(max(H, W))
-            new_w = int(round(W * scale))
-            new_h = int(round(H * scale))
-            frame_bgr = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
-            H, W = frame_bgr.shape[:2]
-
-        # Convert BGR->RGB for transforms
-        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        pil = Image.fromarray(frame_rgb)
-
-        x = self.pre(pil).unsqueeze(0).to(state.device)
-        y = self.model(x)  # 1x1xhxw
-        den = y.squeeze(0).squeeze(0).detach().float().cpu().numpy()
-
-        # If frame was resized, density sum must be scaled back to approximate original scale.
-        # For visualization + ROI fractions, we operate in normalized coordinates,
-        # but count should approximate original frame density:
-        # If spatial scale was s (<1), area shrinks by s^2 so sum scales by 1/(s^2).
-        if scale != 1.0:
-            den = den / (scale * scale)
-
-        total = float(den.sum()) / 100.0  # undo the 100x density scale from training
-        return den.astype(np.float32), total
-
-    def save_overlay(self, overlay_bgr: np.ndarray, rec_id: str) -> str:
-        filename = f"{rec_id}.jpg"
-        out_path = os.path.join(HEATMAP_DIR, filename)
-        cv2.imwrite(out_path, overlay_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-        return filename
-
-    def run(self):
-        with state.lock:
-            state.running = True
-
-        last_emit = 0.0
-
-        while not self.stop_event.is_set():
-            frame = self.get_frame()
-            if frame is None:
-                time.sleep(0.05)
-                continue
-
-            t = time.time()
-            if (t - last_emit) < state.update_seconds:
-                # keep reading frames but don’t infer yet (smooth)
-                time.sleep(0.01)
-                continue
-            last_emit = t
-
-            # inference
-            den, total = self.infer_density(frame)
-
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
             with state.lock:
-                roi = state.roi
-                source = state.source
+                state.job_status = "error"
+                state.job_error = "Cannot open video file"
+            return
 
-            roi_count = roi_sum_on_density(den, roi) / 100.0  # undo 100x density scale
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        with state.lock:
+            state.job_total_frames = total_frames
 
-            overlay = overlay_heatmap_on_frame(frame, den, alpha=0.45)
-            draw_roi_box(overlay, roi)
+        frame_idx = 0
+        output_idx = 0
 
-            rec_id = f"{now_ms()}"
-            filename = self.save_overlay(overlay, rec_id)
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+
+            frame_idx += 1
+
+            # Process every frame (or skip for speed)
+            if (frame_idx - 1) % (skip_frames + 1) != 0:
+                continue
+
+            # Downscale to 540p max
+            h_orig, w_orig = frame.shape[:2]
+            if h_orig > MAX_FRAME_HEIGHT:
+                scale = MAX_FRAME_HEIGHT / h_orig
+                new_w = int(round(w_orig * scale))
+                new_h = int(round(h_orig * scale))
+                frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+            h, w = frame.shape[:2]
+
+            # Pad to multiple of 4 (model output stride)
+            pad_h = (4 - h % 4) % 4
+            pad_w = (4 - w % 4) % 4
+            if pad_h > 0 or pad_w > 0:
+                padded = cv2.copyMakeBorder(
+                    frame, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+                )
+            else:
+                padded = frame
+
+            # Inference with ImageNet normalization
+            tensor = preprocess_frame(padded).to(device)
+            with torch.no_grad():
+                density = model(tensor).cpu().numpy()[0, 0]  # (H/4, W/4)
+
+            # Undo 100x density scale from training
+            density = density / 100.0
+
+            # Crop padding from density map
+            dh = h // 4
+            dw = w // 4
+            density = density[:dh, :dw]
+
+            count = float(np.clip(density, 0, None).sum())
+
+            # Create heatmap overlay matching reference implementation
+            overlay = make_heatmap_overlay(density, frame, alpha=0.5)
+            overlay = draw_count(overlay, count)
+
+            # Save frame
+            rec_id = f"{job_id}_{output_idx:06d}"
+            filename = f"{rec_id}.jpg"
+            out_path = os.path.join(HEATMAP_DIR, filename)
+            cv2.imwrite(out_path, overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
 
             rec = HeatmapRecord(
                 id=rec_id,
                 ts_ms=int(time.time() * 1000),
                 filename=filename,
-                count_total=round(total, 2),
-                count_roi=round(roi_count, 2),
-                roi=roi,
-                source=source,
+                count_total=round(count, 2),
+                source="upload",
+                frame_index=output_idx,
             )
 
             with state.lock:
-                state.last_record = rec
-                state.history.insert(0, rec)
-                state.history = state.history[:MAX_HISTORY]
+                state.records.append(rec)
+                state.job_processed_frames = frame_idx
 
-            enforce_history_limit(HEATMAP_DIR, MAX_HISTORY)
+            output_idx += 1
+
+            # Enforce disk limit
+            if output_idx % 50 == 0:
+                enforce_history_limit(HEATMAP_DIR, MAX_HISTORY)
+
+        cap.release()
 
         with state.lock:
-            state.running = False
+            state.job_status = "done"
+            state.job_processed_frames = total_frames
 
-worker = InferenceWorker()
-worker.start()
+        print(f"Video processing done: {output_idx} heatmap frames generated")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        with state.lock:
+            state.job_status = "error"
+            state.job_error = str(e)
+    finally:
+        # Clean up uploaded video file
+        try:
+            os.remove(video_path)
+        except Exception:
+            pass
+
 
 # -----------------------------
 # FastAPI App
 # -----------------------------
-app = FastAPI(title="CSRNet Heatmap Monitor")
+app = FastAPI(title="CSRNet Crowd Density")
 
-# Local-only, but allow React dev server
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -429,115 +404,93 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/api/state")
-def get_state():
+
+@app.post("/api/upload")
+async def upload_video(file: UploadFile = File(...)):
+    """
+    Accept an MP4 upload. Returns immediately.
+    Processing happens in background. Poll /api/status for progress.
+    """
+    if not file.filename or not file.filename.lower().endswith(".mp4"):
+        raise HTTPException(status_code=400, detail="Only MP4 files are accepted")
+
+    # Clear previous job data
+    with state.lock:
+        state.records.clear()
+        state.job_status = "processing"
+        state.job_total_frames = 0
+        state.job_processed_frames = 0
+        state.job_error = None
+        state.job_id = str(now_ms())
+        job_id = state.job_id
+
+    # Clear old heatmap files
+    for f in glob.glob(os.path.join(HEATMAP_DIR, "*.jpg")):
+        try:
+            os.remove(f)
+        except Exception:
+            pass
+
+    # Save uploaded file to disk
+    video_path = os.path.join(UPLOAD_DIR, f"{job_id}.mp4")
+    contents = await file.read()
+    with open(video_path, "wb") as f_out:
+        f_out.write(contents)
+
+    # Start background processing
+    t = threading.Thread(
+        target=process_video_background,
+        args=(video_path, job_id),
+        daemon=True,
+    )
+    t.start()
+
+    return {"ok": True, "job_id": job_id, "message": "Upload received, processing started"}
+
+
+@app.get("/api/status")
+def get_status():
+    """Poll this for upload/processing progress."""
     with state.lock:
         return {
-            "running": state.running,
-            "device": str(state.device),
-            "source": state.source,
-            "webcam_index": state.webcam_index,
-            "demo_folder": state.demo_folder,
-            "demo_interval_seconds": state.demo_interval_seconds,
-            "update_seconds": state.update_seconds,
-            "roi": state.roi,
-            "has_latest": state.last_record is not None,
+            "ok": True,
+            "job_id": state.job_id,
+            "status": state.job_status,
+            "total_frames": state.job_total_frames,
+            "processed_frames": state.job_processed_frames,
+            "available_heatmaps": len(state.records),
+            "error": state.job_error,
         }
 
-@app.get("/api/latest")
-def get_latest():
-    with state.lock:
-        rec = state.last_record
-    if rec is None:
-        return JSONResponse({"ok": False, "message": "No heatmap yet."}, status_code=200)
-    return {"ok": True, "record": asdict(rec)}
 
-@app.get("/api/history")
-def get_history(limit: int = 200):
-    limit = max(1, min(MAX_HISTORY, int(limit)))
+@app.get("/api/frames")
+def get_frames(offset: int = 0, limit: int = 50):
+    """Get heatmap frame records, paginated. Frontend polls this for new frames."""
     with state.lock:
-        items = state.history[:limit]
-    return {"ok": True, "records": [asdict(r) for r in items]}
+        total = len(state.records)
+        items = state.records[offset : offset + limit]
+    return {
+        "ok": True,
+        "total": total,
+        "offset": offset,
+        "records": [asdict(r) for r in items],
+    }
+
 
 @app.get("/api/image/{image_id}")
 def get_image(image_id: str):
-    # image_id is rec.id, file is {id}.jpg
     path = os.path.join(HEATMAP_DIR, f"{image_id}.jpg")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Image not found")
     return FileResponse(path, media_type="image/jpeg")
 
-@app.get("/api/saved/{image_id}")
-def get_saved_image(image_id: str):
-    path = os.path.join(SAVED_DIR, f"{image_id}.jpg")
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="Saved image not found")
-    return FileResponse(path, media_type="image/jpeg")
 
-@app.post("/api/save/{image_id}")
-def save_image(image_id: str):
-    src = os.path.join(HEATMAP_DIR, f"{image_id}.jpg")
-    if not os.path.exists(src):
-        raise HTTPException(status_code=404, detail="Heatmap not found")
-    dst = os.path.join(SAVED_DIR, f"{image_id}.jpg")
-    shutil.copy2(src, dst)
-    return {"ok": True, "saved_path": dst}
-
-@app.get("/api/roi")
-def get_roi():
+@app.get("/api/state")
+def get_state_info():
     with state.lock:
-        return {"ok": True, "roi": state.roi}
-
-@app.post("/api/roi")
-def set_roi(payload: Dict[str, Any]):
-    if "roi" not in payload:
-        raise HTTPException(status_code=400, detail="Missing roi")
-    roi = payload["roi"]
-    if not (isinstance(roi, (list, tuple)) and len(roi) == 4):
-        raise HTTPException(status_code=400, detail="roi must be [x1,y1,x2,y2]")
-    roi_t = clamp_roi((float(roi[0]), float(roi[1]), float(roi[2]), float(roi[3])))
-    with state.lock:
-        state.roi = roi_t
-    return {"ok": True, "roi": roi_t}
-
-@app.post("/api/source")
-def set_source(payload: Dict[str, Any]):
-    """
-    payload examples:
-      {"source":"webcam","webcam_index":0}
-      {"source":"demo","demo_folder":"...","demo_interval_seconds":5}
-    """
-    if "source" not in payload:
-        raise HTTPException(status_code=400, detail="Missing source")
-    source = payload["source"]
-    if source not in ("webcam", "demo"):
-        raise HTTPException(status_code=400, detail="source must be 'webcam' or 'demo'")
-
-    with state.lock:
-        state.source = source
-
-        if source == "webcam":
-            if "webcam_index" in payload:
-                state.webcam_index = int(payload["webcam_index"])
-        else:
-            if "demo_folder" in payload:
-                folder_raw = str(payload["demo_folder"]).strip()
-                folder_expanded = os.path.expanduser(folder_raw)
-
-                if not os.path.isabs(folder_expanded):
-                    folder_expanded = os.path.abspath(os.path.join(PROJECT_ROOT, folder_expanded))
-                else:
-                    folder_expanded = os.path.abspath(folder_expanded)
-
-                state.demo_folder = folder_expanded
-                os.makedirs(state.demo_folder, exist_ok=True)
-                return {"ok": True, "state": get_state()}
-
-@app.on_event("shutdown")
-def shutdown_event():
-    worker.stop_event.set()
-    try:
-        if worker.cap is not None:
-            worker.cap.release()
-    except Exception:
-        pass
+        return {
+            "device": str(state.device),
+            "checkpoint": CHECKPOINT_PATH,
+            "job_id": state.job_id,
+            "status": state.job_status,
+        }
