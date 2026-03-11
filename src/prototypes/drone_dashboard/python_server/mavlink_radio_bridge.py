@@ -1103,18 +1103,18 @@ _video_processing_status = {
     "error": None,
 }
 
-_DENSITY_SRC = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/src")
-)
+_DENSITY_SRC = os.path.abspath(os.path.join(BASE_DIR, "../../crowd_density/src"))
 _CSRNET_CKPT = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_decent.pt")
+    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_try.pt")
 )
 
 # Directory to store processed video frames (cleared on each new upload AND on startup)
 _VIDEO_FRAMES_DIR = os.path.join(BASE_DIR, "_video_density_frames")
 os.makedirs(_VIDEO_FRAMES_DIR, exist_ok=True)
 # Always start fresh — remove frames from previous server run
-for _old in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")):
+for _old in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")) + _glob.glob(
+    os.path.join(_VIDEO_FRAMES_DIR, "*.jpg")
+):
     os.remove(_old)
 
 # Override via env var when testing locally without a Pi
@@ -1136,6 +1136,7 @@ def _load_csrnet():
         if _DENSITY_SRC not in _sys.path:
             _sys.path.insert(0, _DENSITY_SRC)
         from model_csrnet import CSRNetLite  # type: ignore
+
         model = CSRNetLite()
         state = torch.load(_CSRNET_CKPT, map_location="cpu", weights_only=True)
         if isinstance(state, dict) and "state_dict" in state:
@@ -1144,20 +1145,31 @@ def _load_csrnet():
             state = {k.replace("module.", ""): v for k, v in state.items()}
         model.load_state_dict(state, strict=True)
         model.eval()
+        # Use GPU if available (matches infer_video.py behaviour)
+        _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        model.to(_device)
+        print(f"[density] CSRNetLite loaded on {_device}")
         _csrnet_model = model
         return model
     except Exception as exc:
         import traceback
+
         traceback.print_exc()
         return None
 
 
 # ImageNet stats — must match training preprocessing
 _IMAGENET_MEAN = [0.485, 0.456, 0.406]
-_IMAGENET_STD  = [0.229, 0.224, 0.225]
+_IMAGENET_STD = [0.229, 0.224, 0.225]
 
-# Max long-edge resolution for inference (1080p → 540p = 4x fewer pixels)
-_INFER_MAX_SIDE = 540
+# Max long-edge resolution for inference.
+# infer_video.py runs at full resolution; we cap at 1080 for a balance
+# of speed and quality.  Bump to 9999 to match infer_video.py exactly.
+_INFER_MAX_SIDE = 1080
+
+# Max long-edge for the saved overlay images served to the frontend.
+# Keeps file sizes reasonable without affecting inference quality.
+_SERVE_MAX_SIDE = 960
 
 
 def _process_frame_csrnet(frame_bgr):
@@ -1181,8 +1193,11 @@ def _process_frame_csrnet(frame_bgr):
     long_side = max(origH, origW)
     if long_side > _INFER_MAX_SIDE:
         scale = _INFER_MAX_SIDE / long_side
-        small = cv2.resize(frame_bgr, (int(origW * scale), int(origH * scale)),
-                           interpolation=cv2.INTER_AREA)
+        small = cv2.resize(
+            frame_bgr,
+            (int(origW * scale), int(origH * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
     else:
         small = frame_bgr
 
@@ -1202,6 +1217,10 @@ def _process_frame_csrnet(frame_bgr):
     std = np.array(_IMAGENET_STD, dtype=np.float32)
     img_rgb = (img_rgb - mean) / std
     tensor = torch.from_numpy(img_rgb).permute(2, 0, 1).unsqueeze(0)
+
+    # Run on the same device as the model (CPU or CUDA)
+    _dev = next(model.parameters()).device
+    tensor = tensor.to(_dev)
 
     with torch.no_grad():
         density = model(tensor).cpu().numpy()[0, 0]  # (pH/4, pW/4)
@@ -1240,8 +1259,8 @@ def _process_frame_csrnet(frame_bgr):
     for i in range(256):
         ratio = i / 255.0
         lut[i, 0] = int(255 * (1 - ratio))  # Blue
-        lut[i, 1] = 0                        # Green
-        lut[i, 2] = int(255 * ratio)         # Red
+        lut[i, 1] = 0  # Green
+        lut[i, 2] = int(255 * ratio)  # Red
     heatmap_color = lut[heatmap_gray].astype(np.float32)
 
     # Per-pixel alpha blending: subtle blue background, strong red on crowds
@@ -1267,14 +1286,15 @@ from fastapi import File, UploadFile
 def _draw_count(frame, count):
     """Draw the estimated person count on a frame (mutates in-place)."""
     import cv2
+
     text = f"Count: {count:.1f}"
     font = cv2.FONT_HERSHEY_SIMPLEX
     fh, fw = frame.shape[:2]
     # Scale font relative to frame height so text is always readable
     scale = max(0.5, fh / 600.0)
     thickness = max(1, int(scale * 2))
-    pad = max(6, int(8 * scale))       # padding inside the box
-    gap = max(4, int(6 * scale))       # gap from frame edge to box
+    pad = max(6, int(8 * scale))  # padding inside the box
+    gap = max(4, int(6 * scale))  # gap from frame edge to box
     (tw, th), baseline = cv2.getTextSize(text, font, scale, thickness)
     # Box top-left and bottom-right, inset from the top-left corner of frame
     box_x1, box_y1 = gap, gap
@@ -1287,11 +1307,16 @@ def _draw_count(frame, count):
     # Text origin is bottom-left of the first character (above baseline)
     tx = gap + pad
     ty = gap + pad + th
-    cv2.putText(frame, text, (tx, ty), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+    cv2.putText(
+        frame, text, (tx, ty), font, scale, (255, 255, 255), thickness, cv2.LINE_AA
+    )
+
+
+_NUM_SAMPLE_FRAMES = 10  # number of evenly-spaced frames to extract
 
 
 def _process_video_background(tmp_path: str):
-    """Worker that runs in a background thread to process video frames."""
+    """Extract N evenly-spaced frames from the video, run CSRNet on each."""
     import cv2
 
     try:
@@ -1302,41 +1327,57 @@ def _process_video_background(tmp_path: str):
                 _video_processing_status["error"] = "Could not open video file"
             return
 
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        frame_interval = max(1, int(fps))
-        estimated_total = max(1, total_video_frames // frame_interval) if total_video_frames > 0 else None
+        if total_video_frames <= 0:
+            with _video_processing_lock:
+                _video_processing_status["processing"] = False
+                _video_processing_status["error"] = "Could not determine frame count"
+            return
+
+        n_samples = min(_NUM_SAMPLE_FRAMES, total_video_frames)
 
         with _video_processing_lock:
-            _video_processing_status["total_frames"] = estimated_total
+            _video_processing_status["total_frames"] = n_samples
 
-        frame_idx = 0
+        # Compute evenly-spaced frame indices
+        sample_indices = [
+            (
+                int(round(i * (total_video_frames - 1) / (n_samples - 1)))
+                if n_samples > 1
+                else 0
+            )
+            for i in range(n_samples)
+        ]
+
         saved_count = 0
-
-        while True:
+        for target_idx in sample_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
             ret, frame = cap.read()
-            if not ret:
-                break
+            if not ret or frame is None:
+                continue
 
-            if frame_idx % frame_interval == 0:
-                overlay, count = _process_frame_csrnet(frame)
-                # Downscale saved PNG so files stay small and serve fast
-                oh, ow = overlay.shape[:2]
-                if max(oh, ow) > _INFER_MAX_SIDE:
-                    s = _INFER_MAX_SIDE / max(oh, ow)
-                    overlay = cv2.resize(overlay, (int(ow * s), int(oh * s)),
-                                         interpolation=cv2.INTER_AREA)
-                # Draw count AFTER resize so text is always legible
-                _draw_count(overlay, count)
-                print(f"  [density] frame {saved_count} | count={count:.1f}")
-                out_path = os.path.join(_VIDEO_FRAMES_DIR, f"frame_{saved_count:05d}.png")
-                cv2.imwrite(out_path, overlay)
-                saved_count += 1
+            overlay, count = _process_frame_csrnet(frame)
 
-                with _video_processing_lock:
-                    _video_processing_status["processed_frames"] = saved_count
+            # Downscale the saved image for fast serving (does NOT affect inference)
+            oh, ow = overlay.shape[:2]
+            if max(oh, ow) > _SERVE_MAX_SIDE:
+                s = _SERVE_MAX_SIDE / max(oh, ow)
+                overlay = cv2.resize(
+                    overlay,
+                    (int(ow * s), int(oh * s)),
+                    interpolation=cv2.INTER_AREA,
+                )
 
-            frame_idx += 1
+            _draw_count(overlay, count)
+            print(
+                f"  [density] frame {saved_count} (video idx {target_idx}) | count={count:.1f}"
+            )
+            out_path = os.path.join(_VIDEO_FRAMES_DIR, f"frame_{saved_count:05d}.jpg")
+            cv2.imwrite(out_path, overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            saved_count += 1
+
+            with _video_processing_lock:
+                _video_processing_status["processed_frames"] = saved_count
 
         cap.release()
 
@@ -1365,17 +1406,25 @@ async def density_video_upload(file: UploadFile = File(...)):
 
     with _video_processing_lock:
         if _video_processing_status["processing"]:
-            raise HTTPException(status_code=409, detail="A video is already being processed")
+            raise HTTPException(
+                status_code=409, detail="A video is already being processed"
+            )
 
-    # Clear previous frames
-    for old_file in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")):
+    # Clear previous frames (both legacy .png and new .jpg)
+    for old_file in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")) + _glob.glob(
+        os.path.join(_VIDEO_FRAMES_DIR, "*.jpg")
+    ):
         os.remove(old_file)
 
-    # Save uploaded file to a temp location
+    # Save uploaded file to a temp location using chunked streaming
+    # to avoid reading the entire video into memory at once
     tmp_fd, tmp_path = _tempfile.mkstemp(suffix=".mp4")
     try:
-        contents = await file.read()
-        os.write(tmp_fd, contents)
+        while True:
+            chunk = await file.read(1024 * 1024)  # 1 MB chunks
+            if not chunk:
+                break
+            os.write(tmp_fd, chunk)
         os.close(tmp_fd)
     except Exception:
         os.close(tmp_fd)
@@ -1390,7 +1439,9 @@ async def density_video_upload(file: UploadFile = File(...)):
         _video_processing_status["total_frames"] = None
         _video_processing_status["error"] = None
 
-    thread = _threading.Thread(target=_process_video_background, args=(tmp_path,), daemon=True)
+    thread = _threading.Thread(
+        target=_process_video_background, args=(tmp_path,), daemon=True
+    )
     thread.start()
 
     return {"ok": True, "message": "Upload received, processing started"}
@@ -1412,7 +1463,10 @@ def density_video_status():
 @app.get("/api/density/video/frames")
 def density_video_frames():
     """Return a list of processed frame filenames from the last uploaded video."""
-    files = sorted(_glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "frame_*.png")))
+    files = sorted(
+        _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "frame_*.jpg"))
+        + _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "frame_*.png"))
+    )
     filenames = [os.path.basename(f) for f in files]
     return {"ok": True, "frames": filenames, "total": len(filenames)}
 
@@ -1420,17 +1474,19 @@ def density_video_frames():
 @app.get("/api/density/video/frame/{filename}")
 def density_video_serve_frame(filename: str):
     """Serve a processed video frame image."""
-    if not _re.match(r"^frame_\d{5}\.png$", filename):
+    if not _re.match(r"^frame_\d{5}\.(png|jpg)$", filename):
         raise HTTPException(status_code=400, detail="Invalid filename")
     path = os.path.join(_VIDEO_FRAMES_DIR, filename)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Frame not found")
-    return FileResponse(path, media_type="image/png")
+    media = "image/jpeg" if filename.endswith(".jpg") else "image/png"
+    return FileResponse(path, media_type=media)
 
 
 # ================================================================
 # Live Crowd Density — Pi stream + CSRNet inference
 # ================================================================
+
 
 @app.get("/api/density/live_frame")
 def density_live_frame():
