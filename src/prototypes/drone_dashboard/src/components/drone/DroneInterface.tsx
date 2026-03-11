@@ -334,8 +334,13 @@ const DroneInterface: React.FC = () => {
           altitude: p.altitude,
         }));
         setGpsPings(mappedPings);
-        if (mappedPings.length > 0 && !mappedPings.find((p) => p.id === selectedPingId)) {
-          setSelectedPingId(mappedPings[mappedPings.length - 1].id);
+        if (mappedPings.length > 0) {
+          setSelectedPingId((prev) => {
+            if (!prev || !mappedPings.find((p) => p.id === prev)) {
+              return mappedPings[mappedPings.length - 1].id;
+            }
+            return prev;
+          });
         }
       } catch (err) {
         console.error("Telemetry poll error:", err);
@@ -349,7 +354,7 @@ const DroneInterface: React.FC = () => {
       controller?.abort();
       clearInterval(interval);
     };
-  }, [selectedPingId]);
+  }, []);
 
   const activeAlertCount = useMemo(
     () => fallenAlerts.filter((a) => !a.dismissed).length,
@@ -422,7 +427,7 @@ const DroneInterface: React.FC = () => {
             alt="Red Hot Compile Peppers Logo"
             className="w-20 h-20 object-contain"
           />
-          <div className="bg-card/60 backdrop-blur-sm rounded-lg hud-border px-5 py-2.5 w-fit shrink-0">
+          <div className="bg-card/60 rounded-lg hud-border px-5 py-2.5 w-fit shrink-0">
             <h1 className="font-display text-2xl sm:text-3xl text-primary glow-text tracking-wider">
               A.R.I.A. and D.O.U.G.
             </h1>
@@ -443,7 +448,7 @@ const DroneInterface: React.FC = () => {
           </div>
         </div>
         {lastErr && (
-          <div className="mt-1 bg-card/60 backdrop-blur-sm rounded-lg hud-border px-4 py-2 text-xs text-red-300">
+          <div className="mt-1 bg-card/60 rounded-lg hud-border px-4 py-2 text-xs text-red-300">
             <span className="font-semibold">Radio Error:</span> {lastErr}
           </div>
         )}
@@ -454,12 +459,12 @@ const DroneInterface: React.FC = () => {
         <div className="h-full w-full flex gap-3">
           {/* LEFT COLUMN */}
           <div className="flex flex-col gap-2 pointer-events-auto relative">
-            <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-[min(55vw,830px)] h-[min(55vh,480px)] min-w-[380px] min-h-[255px] relative">
+            <div className="hud-border bg-card/30 rounded-xl overflow-hidden w-[min(55vw,830px)] h-[min(55vh,480px)] min-w-[380px] min-h-[255px] relative">
               <CameraFeed className="w-full h-full" mode={cameraMode} />
               <button
                 type="button"
                 onClick={() => setCameraMode((m) => (m === "raw" ? "boxes" : "raw"))}
-                className="absolute top-2 right-2 bg-card/80 backdrop-blur-sm rounded-lg hud-border px-3 py-1.5 flex items-center gap-2 select-none z-10 hover:bg-card transition-colors"
+                className="absolute top-2 right-2 bg-card/80 rounded-lg hud-border px-3 py-1.5 flex items-center gap-2 select-none z-10 hover:bg-card transition-colors"
                 aria-pressed={cameraMode === "boxes"}
                 title="Toggle ML Boxes"
               >
@@ -477,7 +482,7 @@ const DroneInterface: React.FC = () => {
             </div>
 
             <div className="flex gap-2">
-              <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px]">
+              <div className="hud-border bg-card/30 rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px]">
                 <OfflineDroneMap
                   currentPosition={currentPosition}
                   gpsPings={combinedPings}
@@ -486,7 +491,7 @@ const DroneInterface: React.FC = () => {
                 />
               </div>
 
-              <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px] p-2 flex flex-col">
+              <div className="hud-border bg-card/30 rounded-xl overflow-hidden w-1/2 h-[min(37vh,315px)] min-h-[180px] p-2 flex flex-col">
                 <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                   Telemetry & Radio
                 </div>
@@ -495,12 +500,12 @@ const DroneInterface: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => refreshPorts().catch((e) => alert(e.message))}
-                      className="bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1"
+                      className="bg-card/60 rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1"
                     >
                       Refresh
                     </button>
                     <select
-                      className="bg-card/60 backdrop-blur-sm rounded px-1.5 py-1 hud-border text-[9px] flex-1"
+                      className="bg-card/60 rounded px-1.5 py-1 hud-border text-[9px] flex-1"
                       value={selectedPort}
                       onChange={(e) => setSelectedPort(e.target.value)}
                       disabled={radioSerialOpen}
@@ -511,7 +516,7 @@ const DroneInterface: React.FC = () => {
                       ))}
                     </select>
                     <select
-                      className="bg-card/60 backdrop-blur-sm rounded px-1.5 py-1 hud-border text-[9px] flex-1"
+                      className="bg-card/60 rounded px-1.5 py-1 hud-border text-[9px] flex-1"
                       value={baud}
                       onChange={(e) => setBaud(Number(e.target.value))}
                       disabled={radioSerialOpen}
@@ -526,7 +531,7 @@ const DroneInterface: React.FC = () => {
                       type="button"
                       onClick={() => connectRadio().catch((e) => alert(e.message))}
                       disabled={radioSerialOpen}
-                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 inline-flex items-center justify-center gap-1 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
+                      className={`bg-card/60 rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 inline-flex items-center justify-center gap-1 ${radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       <Radio size={10} />
                       Conn
@@ -535,7 +540,7 @@ const DroneInterface: React.FC = () => {
                       type="button"
                       onClick={() => disconnectRadio().catch((e) => alert(e.message))}
                       disabled={!radioSerialOpen}
-                      className={`bg-card/60 backdrop-blur-sm rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
+                      className={`bg-card/60 rounded px-2 py-1 hud-border text-[9px] tracking-wide uppercase flex-1 ${!radioSerialOpen ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       Disc
                     </button>
@@ -583,7 +588,7 @@ const DroneInterface: React.FC = () => {
                   Configure Mission
                 </Button>
 
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-2">
+                <div className="hud-border bg-card/30 rounded-xl overflow-hidden shrink-0 p-2">
                   <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Commands
                   </div>
@@ -623,7 +628,7 @@ const DroneInterface: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[240px] p-2">
+                <div className="hud-border bg-card/30 rounded-xl overflow-hidden flex-1 min-h-[240px] p-2">
                   <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Crowd Density
                   </div>
@@ -648,7 +653,7 @@ const DroneInterface: React.FC = () => {
 
                 {/* Inline add-contact form */}
                 {addContactOpen && (
-                  <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl p-3 flex flex-col gap-2 shrink-0">
+                  <div className="hud-border bg-card/30 rounded-xl p-3 flex flex-col gap-2 shrink-0">
                     <div className="text-xs tracking-widest uppercase text-muted-foreground">New Contact</div>
                     <div className="flex gap-2">
                       <input
@@ -699,7 +704,7 @@ const DroneInterface: React.FC = () => {
                 )}
 
                 {/* Alert Logs */}
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-2 flex flex-col">
+                <div className="hud-border bg-card/30 rounded-xl overflow-hidden flex-1 min-h-[280px] p-2 flex flex-col">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs tracking-widest uppercase text-muted-foreground">

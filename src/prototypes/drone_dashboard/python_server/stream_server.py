@@ -54,8 +54,8 @@ POSE_IMGSZ = 256
 POSE_EVERY = 3          # run pose every N detection frames
 
 MAX_SIDE = 960          # downscale input to this max side
-JPEG_QUALITY = 70       # lower = less bandwidth
-STREAM_FPS = 30         # cap MJPEG output fps for stability
+JPEG_QUALITY = 65       # lower = less bandwidth
+STREAM_FPS = 15         # cap MJPEG output fps (15 is smooth enough for a dashboard)
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 if DEVICE.startswith("cuda"):
