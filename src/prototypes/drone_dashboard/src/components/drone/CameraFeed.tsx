@@ -9,7 +9,7 @@ type StateCounts = {
 const RAW_URL = "http://10.42.0.1:8889/cam";
 const MJPEG_URL = "http://localhost:8890/cam_boxes";
 const DETECTIONS_URL = "http://localhost:8890/detections/";
-const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_MS = 2000;
 
 const LABEL_COLOR: Record<string, string> = {
   ACTIVE: "#3fb950",
@@ -199,14 +199,11 @@ const Badge: React.FC<{
       fontSize: 12,
       color,
       fontFamily: "monospace",
-      backdropFilter: "blur(4px)",
+      backdropFilter: "none",
       animation: pulse ? "pulse 1s infinite" : undefined,
     }}
   >
     {label}
-    {pulse && (
-      <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }`}</style>
-    )}
   </div>
 );
 

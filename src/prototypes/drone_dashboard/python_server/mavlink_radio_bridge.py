@@ -65,6 +65,7 @@ class MissionWp(BaseModel):
     hold: float = 0
     acceptanceRadius: float = 0
     speed: float = 0  # currently not applied
+    type: str = "waypoint"  # "waypoint", "takeoff", or "land"
 
 
 class MissionUploadReq(BaseModel):
@@ -89,15 +90,15 @@ telemetry: Dict[str, Any] = {
     "currentPosition": None,
     "gps": {"fix_type": None, "satellites": None},
     "link": {
-        "serialOpen": False,        # COM port open
-        "connected": False,         # heartbeat fresh
+        "serialOpen": False,  # COM port open
+        "connected": False,  # heartbeat fresh
         "port": None,
         "baud": None,
         "lastError": None,
         "lastHeartbeat": None,
         "lastHeartbeatAgeSec": None,
         "lastUpdate": None,
-        "radio": {                  # optional (RADIO_STATUS)
+        "radio": {  # optional (RADIO_STATUS)
             "rssi": None,
             "remrssi": None,
             "noise": None,
@@ -170,18 +171,20 @@ def update_connected_from_heartbeat():
         else:
             age = t - hb
             telemetry["link"]["lastHeartbeatAgeSec"] = age
-            telemetry["link"]["connected"] = (age <= HEARTBEAT_TIMEOUT_SEC)
+            telemetry["link"]["connected"] = age <= HEARTBEAT_TIMEOUT_SEC
 
 
 def push_gps_ping(lat: float, lon: float, alt_m: Optional[float]):
     with state_lock:
-        telemetry["gpsPings"].append({
-            "id": f"gps-{int(now_unix()*1000)}",
-            "latitude": lat,
-            "longitude": lon,
-            "timestamp": int(now_unix()),
-            "altitude": alt_m,
-        })
+        telemetry["gpsPings"].append(
+            {
+                "id": f"gps-{int(now_unix()*1000)}",
+                "latitude": lat,
+                "longitude": lon,
+                "timestamp": int(now_unix()),
+                "altitude": alt_m,
+            }
+        )
         telemetry["gpsPings"] = telemetry["gpsPings"][-50:]
 
 
@@ -193,12 +196,16 @@ def link_watchdog_loop():
 
 def ensure_connected():
     if mav is None or not telemetry["link"]["connected"]:
-        raise HTTPException(status_code=409, detail="Not connected to radio/Pixhawk. Connect first.")
+        raise HTTPException(
+            status_code=409, detail="Not connected to radio/Pixhawk. Connect first."
+        )
 
 
 def request_message_interval(msg_id: int, rate_hz: float):
     if mav is None or target_system is None or target_component is None:
-        raise RuntimeError("Cannot request message interval yet (no MAVLink target IDs). Wait for heartbeat first.")
+        raise RuntimeError(
+            "Cannot request message interval yet (no MAVLink target IDs). Wait for heartbeat first."
+        )
 
     interval_us = int(1_000_000 / rate_hz) if rate_hz > 0 else -1
 
@@ -209,13 +216,19 @@ def request_message_interval(msg_id: int, rate_hz: float):
         0,
         float(msg_id),
         float(interval_us),
-        0, 0, 0, 0, 0
+        0,
+        0,
+        0,
+        0,
+        0,
     )
 
 
 def request_data_stream(stream_id: int, rate_hz: int, start_stop: int = 1):
     if mav is None or target_system is None or target_component is None:
-        raise RuntimeError("Cannot request data stream yet (no MAVLink target IDs). Wait for heartbeat first.")
+        raise RuntimeError(
+            "Cannot request data stream yet (no MAVLink target IDs). Wait for heartbeat first."
+        )
 
     mav.mav.request_data_stream_send(
         target_system,
@@ -231,7 +244,9 @@ def mav_reader_loop():
     try:
         hb = mav.wait_heartbeat(timeout=10)
         if not hb:
-            raise RuntimeError("No heartbeat received (check baud/port and that Pixhawk is powered)")
+            raise RuntimeError(
+                "No heartbeat received (check baud/port and that Pixhawk is powered)"
+            )
 
         target_system = mav.target_system
         target_component = mav.target_component
@@ -247,8 +262,12 @@ def mav_reader_loop():
                 request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10)
                 request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 1)
                 request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT, 2)
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5)
-                request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 1)
+                request_message_interval(
+                    mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5
+                )
+                request_message_interval(
+                    mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 1
+                )
                 request_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 2)
 
                 request_data_stream(mavutil.mavlink.MAV_DATA_STREAM_RAW_SENSORS, 2)
@@ -282,7 +301,9 @@ def mav_reader_loop():
 
             if mtype == "HEARTBEAT":
                 try:
-                    armed = (msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED) != 0
+                    armed = (
+                        msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                    ) != 0
                     mode_str = mavutil.mode_string_v10(msg)
                     mode_id = int(msg.custom_mode)
                 except Exception as e:
@@ -324,7 +345,11 @@ def mav_reader_loop():
             elif mtype == "GLOBAL_POSITION_INT":
                 lat = msg.lat / 1e7
                 lon = msg.lon / 1e7
-                rel_alt_m = (msg.relative_alt / 1000.0) if hasattr(msg, "relative_alt") else None
+                rel_alt_m = (
+                    (msg.relative_alt / 1000.0)
+                    if hasattr(msg, "relative_alt")
+                    else None
+                )
                 msl_alt_m = (msg.alt / 1000.0) if hasattr(msg, "alt") else None
                 alt_m = rel_alt_m if rel_alt_m is not None else msl_alt_m
 
@@ -338,8 +363,16 @@ def mav_reader_loop():
                     telemetry["altitude"] = float(msg.alt)
 
             elif mtype == "SYS_STATUS":
-                v = (msg.voltage_battery / 1000.0) if msg.voltage_battery is not None and msg.voltage_battery != 0xFFFF else None
-                c = (msg.current_battery / 100.0) if msg.current_battery is not None and msg.current_battery != -1 else None
+                v = (
+                    (msg.voltage_battery / 1000.0)
+                    if msg.voltage_battery is not None and msg.voltage_battery != 0xFFFF
+                    else None
+                )
+                c = (
+                    (msg.current_battery / 100.0)
+                    if msg.current_battery is not None and msg.current_battery != -1
+                    else None
+                )
                 with state_lock:
                     telemetry["battery"]["voltage"] = v
                     telemetry["battery"]["current"] = c
@@ -347,9 +380,17 @@ def mav_reader_loop():
             elif mtype == "BATTERY_STATUS":
                 try:
                     v = None
-                    if hasattr(msg, "voltages") and msg.voltages and msg.voltages[0] != 0xFFFF:
-                        v = (msg.voltages[0] / 1000.0)
-                    c = (msg.current_battery / 100.0) if hasattr(msg, "current_battery") and msg.current_battery != -1 else None
+                    if (
+                        hasattr(msg, "voltages")
+                        and msg.voltages
+                        and msg.voltages[0] != 0xFFFF
+                    ):
+                        v = msg.voltages[0] / 1000.0
+                    c = (
+                        (msg.current_battery / 100.0)
+                        if hasattr(msg, "current_battery") and msg.current_battery != -1
+                        else None
+                    )
 
                     with state_lock:
                         if v is not None:
@@ -387,9 +428,17 @@ def mav_reader_loop():
 def send_command_long(cmd: int, p1=0, p2=0, p3=0, p4=0, p5=0, p6=0, p7=0, timeout=3.0):
     ensure_connected()
     mav.mav.command_long_send(
-        target_system, target_component,
-        cmd, 0,
-        float(p1), float(p2), float(p3), float(p4), float(p5), float(p6), float(p7)
+        target_system,
+        target_component,
+        cmd,
+        0,
+        float(p1),
+        float(p2),
+        float(p3),
+        float(p4),
+        float(p5),
+        float(p6),
+        float(p7),
     )
 
     t0 = time.time()
@@ -413,17 +462,15 @@ def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, An
             status_code=400,
             detail={
                 "error": f"Unknown mode '{mode}'",
-                "known_modes": sorted(list(mapping.keys()))
-            }
+                "known_modes": sorted(list(mapping.keys())),
+            },
         )
 
     mode_id = int(mapping[mode])
 
     with mav_io_lock:
         mav.mav.set_mode_send(
-            target_system,
-            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
-            mode_id
+            target_system, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode_id
         )
 
         t0 = time.time()
@@ -433,7 +480,12 @@ def set_copter_mode(mode: str, confirm_timeout_sec: float = 2.0) -> Dict[str, An
                 try:
                     cur_mode = mavutil.mode_string_v10(hb)
                     if cur_mode and cur_mode.upper() == mode:
-                        return {"ok": True, "mode": mode, "mode_id": mode_id, "confirmed": True}
+                        return {
+                            "ok": True,
+                            "mode": mode,
+                            "mode_id": mode_id,
+                            "confirmed": True,
+                        }
                 except Exception:
                     pass
 
@@ -452,13 +504,15 @@ def _flush_mission_msgs(max_reads: int = 300):
     for _ in range(max_reads):
         msg = mav.recv_match(
             type=[
-                "MISSION_REQUEST_INT", "MISSION_REQUEST",
+                "MISSION_REQUEST_INT",
+                "MISSION_REQUEST",
                 "MISSION_ACK",
                 "MISSION_COUNT",
-                "MISSION_ITEM_INT", "MISSION_ITEM",
+                "MISSION_ITEM_INT",
+                "MISSION_ITEM",
                 "MISSION_CURRENT",
             ],
-            blocking=False
+            blocking=False,
         )
         if msg is None:
             break
@@ -515,20 +569,26 @@ def _prepend_start_and_reseq(req: MissionUploadReq) -> MissionUploadReq:
 
     resequenced = [start_wp]
     for i, w in enumerate(req.waypoints, start=1):
-        resequenced.append(MissionWp(
-            seq=i,
-            lat=float(w.lat),
-            lon=float(w.lon),
-            alt=float(w.alt),
-            hold=float(w.hold),
-            acceptanceRadius=float(w.acceptanceRadius),
-            speed=float(w.speed),
-        ))
+        resequenced.append(
+            MissionWp(
+                seq=i,
+                lat=float(w.lat),
+                lon=float(w.lon),
+                alt=float(w.alt),
+                hold=float(w.hold),
+                acceptanceRadius=float(w.acceptanceRadius),
+                speed=float(w.speed),
+            )
+        )
 
-    return MissionUploadReq(frame=req.frame, defaultAlt=req.defaultAlt, waypoints=resequenced)
+    return MissionUploadReq(
+        frame=req.frame, defaultAlt=req.defaultAlt, waypoints=resequenced
+    )
 
 
-def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) -> Dict[str, Any]:
+def _upload_mission_ardupilot(
+    req: MissionUploadReq, timeout_s: float = 30.0
+) -> Dict[str, Any]:
     """
     Robust ArduPilot mission upload handshake:
       - MISSION_CLEAR_ALL
@@ -598,7 +658,12 @@ def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) ->
                             "ack_type": int(getattr(msg, "type", -1)),
                         },
                     )
-                return {"ok": True, "count": count, "sent": count, "ack_type": int(getattr(msg, "type", -1))}
+                return {
+                    "ok": True,
+                    "count": count,
+                    "sent": count,
+                    "ack_type": int(getattr(msg, "type", -1)),
+                }
 
             seq = int(getattr(msg, "seq", -1))
             requested.add(seq)
@@ -627,12 +692,21 @@ def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) ->
             y = int(float(wp.lon) * 1e7)
             z = float(wp.alt)
 
+            # Choose MAVLink command based on waypoint type
+            wp_type = getattr(wp, "type", "waypoint") or "waypoint"
+            if wp_type == "takeoff":
+                command = int(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF)
+            elif wp_type == "land":
+                command = int(mavutil.mavlink.MAV_CMD_NAV_LAND)
+            else:
+                command = int(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
+
             mav.mav.mission_item_int_send(
                 target_system,
                 target_component,
                 int(seq),
                 int(frame_id),
-                int(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT),
+                command,
                 0,  # current
                 1,  # autocontinue
                 float(wp.hold),
@@ -657,7 +731,12 @@ def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) ->
                 },
             )
 
-        return {"ok": True, "count": count, "sent": count, "ack_type": int(getattr(ack, "type", -1))}
+        return {
+            "ok": True,
+            "count": count,
+            "sent": count,
+            "ack_type": int(getattr(ack, "type", -1)),
+        }
 
 
 # -----------------------------
@@ -667,13 +746,15 @@ def _upload_mission_ardupilot(req: MissionUploadReq, timeout_s: float = 30.0) ->
 def get_ports():
     ports = []
     for p in list_ports.comports():
-        ports.append({
-            "path": p.device,
-            "manufacturer": p.manufacturer,
-            "serialNumber": p.serial_number,
-            "vendorId": p.vid,
-            "productId": p.pid,
-        })
+        ports.append(
+            {
+                "path": p.device,
+                "manufacturer": p.manufacturer,
+                "serialNumber": p.serial_number,
+                "vendorId": p.vid,
+                "productId": p.pid,
+            }
+        )
     return ports
 
 
@@ -718,7 +799,7 @@ def connect(req: ConnectReq):
         disconnect()
         raise HTTPException(
             status_code=504,
-            detail="No MAVLink heartbeat received. Check Pixhawk power, radio wiring, and baud rate."
+            detail="No MAVLink heartbeat received. Check Pixhawk power, radio wiring, and baud rate.",
         )
 
     except HTTPException:
@@ -814,7 +895,9 @@ def list_modes():
 @app.get("/tiles/{z}/{x}/{y}.png")
 def tiles(z: int, x: int, y: int):
     if not os.path.exists(MBTILES_PATH):
-        raise HTTPException(status_code=500, detail=f"MBTiles not found at {MBTILES_PATH}")
+        raise HTTPException(
+            status_code=500, detail=f"MBTiles not found at {MBTILES_PATH}"
+        )
 
     tile_y = (2**z - 1) - y if MBTILES_ASSUME_TMS else y
 
@@ -846,6 +929,125 @@ def mission_upload(req: MissionUploadReq):
     return out
 
 
+@app.get("/mission/download")
+def mission_download():
+    """
+    Download the current mission from the Pixhawk using the MAVLink mission protocol.
+    Returns a list of waypoints (NAV_WAYPOINT items only, skipping seq=0 home/start).
+    """
+    ensure_connected()
+
+    with mav_io_lock:
+        _flush_mission_msgs()
+
+        # 1) Request the mission item count
+        mav.mav.mission_request_list_send(target_system, target_component)
+
+        # 2) Wait for MISSION_COUNT
+        count_msg = None
+        t0 = time.time()
+        while time.time() - t0 < 5.0:
+            msg = mav.recv_match(
+                type=["MISSION_COUNT", "MISSION_ACK"], blocking=True, timeout=1.0
+            )
+            if msg is None:
+                continue
+            if msg.get_type() == "MISSION_ACK":
+                return {
+                    "ok": True,
+                    "count": 0,
+                    "waypoints": [],
+                    "note": "Empty mission (ACK received)",
+                }
+            if msg.get_type() == "MISSION_COUNT":
+                count_msg = msg
+                break
+
+        if count_msg is None:
+            raise HTTPException(
+                status_code=504,
+                detail="Timed out waiting for MISSION_COUNT from Pixhawk",
+            )
+
+        total = int(count_msg.count)
+        if total == 0:
+            return {"ok": True, "count": 0, "waypoints": []}
+
+        # 3) Request each mission item
+        items = {}
+        for seq in range(total):
+            mav.mav.mission_request_int_send(target_system, target_component, seq)
+
+            item_msg = None
+            t1 = time.time()
+            while time.time() - t1 < 3.0:
+                msg = mav.recv_match(
+                    type=["MISSION_ITEM_INT", "MISSION_ITEM", "MISSION_ACK"],
+                    blocking=True,
+                    timeout=1.0,
+                )
+                if msg is None:
+                    continue
+                if msg.get_type() == "MISSION_ACK":
+                    break
+                got_seq = int(getattr(msg, "seq", -1))
+                if got_seq == seq:
+                    item_msg = msg
+                    break
+
+            if item_msg is not None:
+                items[seq] = item_msg
+
+        # 4) Send MISSION_ACK to finalize
+        mav.mav.mission_ack_send(
+            target_system, target_component, mavutil.mavlink.MAV_MISSION_ACCEPTED
+        )
+
+    # 5) Convert to JSON-friendly waypoints (skip seq 0 which is the auto-prepended start WP)
+    # Map MAVLink command IDs to our type strings
+    _CMD_NAV_TAKEOFF = int(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF)  # 22
+    _CMD_NAV_LAND = int(mavutil.mavlink.MAV_CMD_NAV_LAND)  # 21
+
+    waypoints = []
+    for seq in sorted(items.keys()):
+        if seq == 0:
+            continue  # skip the auto-prepended start waypoint
+        msg = items[seq]
+        lat = float(getattr(msg, "x", 0)) / 1e7
+        lon = float(getattr(msg, "y", 0)) / 1e7
+        alt = float(getattr(msg, "z", 0))
+        hold = float(getattr(msg, "param1", 0))
+        acceptance_radius = float(getattr(msg, "param2", 0))
+        command = int(getattr(msg, "command", 16))
+
+        if command == _CMD_NAV_TAKEOFF:
+            wp_type = "takeoff"
+        elif command == _CMD_NAV_LAND:
+            wp_type = "land"
+        else:
+            wp_type = "waypoint"
+
+        waypoints.append(
+            {
+                "seq": seq,
+                "lat": lat,
+                "lon": lon,
+                "alt": alt,
+                "hold": hold,
+                "acceptanceRadius": acceptance_radius,
+                "speed": 0,
+                "type": wp_type,
+            }
+        )
+
+    return {
+        "ok": True,
+        "count": len(waypoints),
+        "total_on_fc": total,
+        "waypoints": waypoints,
+    }
+
+
 @app.post("/mission/clear")
 def mission_clear():
     ensure_connected()
@@ -866,7 +1068,12 @@ def mission_start():
             mavutil.mavlink.MAV_CMD_DO_SET_MISSION_CURRENT,
             0,
             0,  # param1 = mission index
-            0, 0, 0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
         )
 
     return set_copter_mode("AUTO")
@@ -878,128 +1085,399 @@ def mission_pause():
 
 
 # ================================================================
-# Crowd Density Slideshow Endpoints
+# Crowd Density — MP4 Video Upload + CSRNet Inference
 # ================================================================
 import glob as _glob
-import shutil as _shutil
 import re as _re
-
-_DENSITY_FRAMES_DIR = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/outputs/random_tests")
-)
-_DENSITY_SAVED_DIR = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/data/saved")
-)
-os.makedirs(_DENSITY_SAVED_DIR, exist_ok=True)
-
-
-@app.get("/api/density/frames")
-def density_frames():
-    """Return list of {prefix, frameFile, heatFile} pairs from the random_tests output folder."""
-    frame_files = sorted(_glob.glob(os.path.join(_DENSITY_FRAMES_DIR, "*_frame.png")))
-    pairs = []
-    for f in frame_files:
-        prefix = os.path.basename(f)[: -len("_frame.png")]
-        heat_path = os.path.join(_DENSITY_FRAMES_DIR, f"{prefix}_heat.png")
-        if os.path.exists(heat_path):
-            pairs.append(
-                {
-                    "prefix": prefix,
-                    "frameFile": f"{prefix}_frame.png",
-                    "heatFile": f"{prefix}_heat.png",
-                }
-            )
-    return {"ok": True, "frames": pairs, "total": len(pairs)}
-
-
-@app.get("/api/density/img/{filename}")
-def density_serve_img(filename: str):
-    """Serve an image from the random_tests output directory."""
-    if not _re.match(r"^[\w\-. ]+$", filename):
-        raise HTTPException(status_code=400, detail="Invalid filename")
-    path = os.path.join(_DENSITY_FRAMES_DIR, filename)
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(path, media_type="image/png")
-
-
-@app.post("/api/density/save/{prefix}")
-def density_save(prefix: str):
-    """Save the overlay (heat + original blended) for a given prefix to the saved folder."""
-    if not _re.match(r"^[\w\-. ]+$", prefix):
-        raise HTTPException(status_code=400, detail="Invalid prefix")
-    heat_path = os.path.join(_DENSITY_FRAMES_DIR, f"{prefix}_heat.png")
-    frame_path = os.path.join(_DENSITY_FRAMES_DIR, f"{prefix}_frame.png")
-    if not os.path.exists(heat_path):
-        raise HTTPException(status_code=404, detail="Heat image not found")
-
-    # Try to produce a blended overlay using cv2 for a better saved copy
-    try:
-        import cv2
-        import numpy as np
-
-        frame_bgr = cv2.imread(frame_path)
-        heat_bgr = cv2.imread(heat_path)
-        if frame_bgr is not None and heat_bgr is not None:
-            H, W = frame_bgr.shape[:2]
-            heat_rsz = cv2.resize(heat_bgr, (W, H), interpolation=cv2.INTER_CUBIC)
-            blended = cv2.addWeighted(frame_bgr, 0.55, heat_rsz, 0.75, 0)
-            dst = os.path.join(_DENSITY_SAVED_DIR, f"{prefix}_overlay.png")
-            cv2.imwrite(dst, blended)
-            return {"ok": True, "saved": os.path.basename(dst)}
-    except Exception:
-        pass
-
-    # Fallback: just copy the heat image
-    dst = os.path.join(_DENSITY_SAVED_DIR, f"{prefix}_heat.png")
-    _shutil.copy2(heat_path, dst)
-    return {"ok": True, "saved": os.path.basename(dst)}
-
-
-# ================================================================
-# Live Crowd Density — Pi stream + Baseline inference
-# ================================================================
 import sys as _sys
+import uuid as _uuid
+import tempfile as _tempfile
+import threading as _threading
 
-_BASELINE_CKPT = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_baseline.pt")
+# Background video processing state
+_video_processing_lock = _threading.Lock()
+_video_processing_status = {
+    "processing": False,
+    "processed_frames": 0,
+    "total_frames": None,  # estimated total, known after first pass or None
+    "error": None,
+}
+
+_DENSITY_SRC = os.path.abspath(os.path.join(BASE_DIR, "../../crowd_density/src"))
+_CSRNET_CKPT = os.path.abspath(
+    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_try.pt")
 )
-_DENSITY_SRC = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/src")
-)
+
+# Directory to store processed video frames (cleared on each new upload AND on startup)
+_VIDEO_FRAMES_DIR = os.path.join(BASE_DIR, "_video_density_frames")
+os.makedirs(_VIDEO_FRAMES_DIR, exist_ok=True)
+# Always start fresh — remove frames from previous server run
+for _old in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")) + _glob.glob(
+    os.path.join(_VIDEO_FRAMES_DIR, "*.jpg")
+):
+    os.remove(_old)
+
 # Override via env var when testing locally without a Pi
 _LIVE_STREAM_URL = os.environ.get("DENSITY_STREAM_URL", "rtsp://10.42.0.1:8554/cam")
 
-_baseline_model = None
+_csrnet_model = None
 
 
-def _load_baseline():
-    """Lazy-load SmallDensityCNN (baseline) once; returns None if weights or torch are unavailable."""
-    global _baseline_model
-    if _baseline_model is not None:
-        return _baseline_model
-    if not os.path.exists(_BASELINE_CKPT):
+def _load_csrnet():
+    """Lazy-load CSRNetLite once; returns None if weights or torch are unavailable."""
+    global _csrnet_model
+    if _csrnet_model is not None:
+        return _csrnet_model
+    if not os.path.exists(_CSRNET_CKPT):
         return None
     try:
         import torch
+
         if _DENSITY_SRC not in _sys.path:
             _sys.path.insert(0, _DENSITY_SRC)
-        from model_baseline import SmallDensityCNN  # type: ignore
-        model = SmallDensityCNN()
-        model.load_state_dict(torch.load(_BASELINE_CKPT, map_location="cpu"))
+        from model_csrnet import CSRNetLite  # type: ignore
+
+        model = CSRNetLite()
+        state = torch.load(_CSRNET_CKPT, map_location="cpu", weights_only=True)
+        if isinstance(state, dict) and "state_dict" in state:
+            state = state["state_dict"]
+        if isinstance(state, dict):
+            state = {k.replace("module.", ""): v for k, v in state.items()}
+        model.load_state_dict(state, strict=True)
         model.eval()
-        _baseline_model = model
+        # Use GPU if available (matches infer_video.py behaviour)
+        _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        model.to(_device)
+        print(f"[density] CSRNetLite loaded on {_device}")
+        _csrnet_model = model
         return model
-    except Exception:
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
         return None
+
+
+# ImageNet stats — must match training preprocessing
+_IMAGENET_MEAN = [0.485, 0.456, 0.406]
+_IMAGENET_STD = [0.229, 0.224, 0.225]
+
+# Max long-edge resolution for inference.
+# infer_video.py runs at full resolution; we cap at 1080 for a balance
+# of speed and quality.  Bump to 9999 to match infer_video.py exactly.
+_INFER_MAX_SIDE = 1080
+
+# Max long-edge for the saved overlay images served to the frontend.
+# Keeps file sizes reasonable without affecting inference quality.
+_SERVE_MAX_SIDE = 960
+
+
+def _process_frame_csrnet(frame_bgr):
+    """Run CSRNetLite on a single BGR frame, return blended overlay BGR image.
+
+    Mirrors the preprocessing and overlay logic from infer_video.py exactly.
+    Runs inference at full resolution (no downscaling) so counts are accurate.
+    """
+    import cv2
+    import numpy as np
+    import torch
+
+    model = _load_csrnet()
+    if model is None:
+        return frame_bgr, 0.0
+
+    H, W = frame_bgr.shape[:2]
+
+    # Pad to multiple of 4 (model output stride) — matches infer_video.py
+    pad_h = (4 - H % 4) % 4
+    pad_w = (4 - W % 4) % 4
+    if pad_h > 0 or pad_w > 0:
+        padded = cv2.copyMakeBorder(frame_bgr, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+    else:
+        padded = frame_bgr
+
+    # Preprocess: BGR→RGB, /255, ImageNet normalize — matches infer_video.py
+    img_rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    mean = np.array(_IMAGENET_MEAN, dtype=np.float32)
+    std = np.array(_IMAGENET_STD, dtype=np.float32)
+    img_rgb = (img_rgb - mean) / std
+    tensor = torch.from_numpy(img_rgb).permute(2, 0, 1).unsqueeze(0)
+
+    # Run on the same device as the model (CPU or CUDA)
+    _dev = next(model.parameters()).device
+    tensor = tensor.to(_dev)
+
+    with torch.no_grad():
+        density = model(tensor).cpu().numpy()[0, 0]  # (pH/4, pW/4)
+
+    # Undo the 100x scale applied during training
+    density = density / 100.0
+
+    # Crop padding from density map
+    dh = H // 4
+    dw = W // 4
+    density = density[:dh, :dw]
+
+    # Person count from raw density (before any visualization transforms)
+    count = float(np.clip(density, 0, None).sum())
+
+    # --- Heatmap overlay (matches infer_video.py make_heatmap_overlay) ---
+    density_clipped = np.clip(density, 0, None)
+    density_resized = cv2.resize(density_clipped, (W, H), interpolation=cv2.INTER_CUBIC)
+    density_resized = np.clip(density_resized, 0, None)
+
+    # Gaussian blur to spread crowd blobs
+    density_resized = cv2.GaussianBlur(density_resized, (61, 61), 0)
+
+    # Normalize so hottest spot hits 1.0
+    d_max = density_resized.max()
+    if d_max > 1e-6:
+        norm_f = (density_resized / d_max).astype(np.float32)
+    else:
+        norm_f = np.zeros((H, W), dtype=np.float32)
+
+    # Gamma < 1 spreads the red blobs wider
+    norm_f = np.power(norm_f, 0.5)
+
+    heatmap_gray = (norm_f * 255).astype(np.uint8)
+
+    # Custom blue-to-red colormap (BGR order)
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    for i in range(256):
+        ratio = i / 255.0
+        lut[i, 0] = int(255 * (1 - ratio))  # Blue
+        lut[i, 1] = 0  # Green
+        lut[i, 2] = int(255 * ratio)  # Red
+    heatmap_color = lut[heatmap_gray].astype(np.float32)
+
+    # Per-pixel alpha blending: subtle blue background, strong red on crowds
+    bg_alpha = 0.40
+    crowd_alpha = 0.85
+    per_pixel_alpha = bg_alpha + norm_f * (crowd_alpha - bg_alpha)
+    per_pixel_alpha = np.stack([per_pixel_alpha] * 3, axis=-1)
+
+    frame_f = frame_bgr.astype(np.float32)
+    blended = frame_f * (1.0 - per_pixel_alpha) + heatmap_color * per_pixel_alpha
+
+    result = np.clip(blended, 0, 255).astype(np.uint8)
+
+    return result, count
+
+
+from fastapi import File, UploadFile
+
+
+def _draw_count(frame, count):
+    """Draw the estimated person count on a frame (mutates in-place)."""
+    import cv2
+
+    text = f"Count: {count:.1f}"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    fh, fw = frame.shape[:2]
+    # Scale font relative to frame height so text is always readable
+    scale = max(0.5, fh / 600.0)
+    thickness = max(1, int(scale * 2))
+    pad = max(6, int(8 * scale))  # padding inside the box
+    gap = max(4, int(6 * scale))  # gap from frame edge to box
+    (tw, th), baseline = cv2.getTextSize(text, font, scale, thickness)
+    # Box top-left and bottom-right, inset from the top-left corner of frame
+    box_x1, box_y1 = gap, gap
+    box_x2 = gap + pad + tw + pad
+    box_y2 = gap + pad + th + baseline + pad
+    # Clamp to frame bounds
+    box_x2 = min(box_x2, fw - 1)
+    box_y2 = min(box_y2, fh - 1)
+    cv2.rectangle(frame, (box_x1, box_y1), (box_x2, box_y2), (0, 0, 0), cv2.FILLED)
+    # Text origin is bottom-left of the first character (above baseline)
+    tx = gap + pad
+    ty = gap + pad + th
+    cv2.putText(
+        frame, text, (tx, ty), font, scale, (255, 255, 255), thickness, cv2.LINE_AA
+    )
+
+
+_NUM_SAMPLE_FRAMES = 10  # number of evenly-spaced frames to extract
+
+
+def _process_video_background(tmp_path: str):
+    """Extract N evenly-spaced frames from the video, run CSRNet on each."""
+    import cv2
+
+    try:
+        cap = cv2.VideoCapture(tmp_path)
+        if not cap.isOpened():
+            with _video_processing_lock:
+                _video_processing_status["processing"] = False
+                _video_processing_status["error"] = "Could not open video file"
+            return
+
+        total_video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total_video_frames <= 0:
+            with _video_processing_lock:
+                _video_processing_status["processing"] = False
+                _video_processing_status["error"] = "Could not determine frame count"
+            return
+
+        n_samples = min(_NUM_SAMPLE_FRAMES, total_video_frames)
+
+        with _video_processing_lock:
+            _video_processing_status["total_frames"] = n_samples
+
+        # Compute evenly-spaced frame indices
+        sample_indices = [
+            (
+                int(round(i * (total_video_frames - 1) / (n_samples - 1)))
+                if n_samples > 1
+                else 0
+            )
+            for i in range(n_samples)
+        ]
+
+        saved_count = 0
+        for target_idx in sample_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target_idx)
+            ret, frame = cap.read()
+            if not ret or frame is None:
+                continue
+
+            overlay, count = _process_frame_csrnet(frame)
+
+            # Downscale the saved image for fast serving (does NOT affect inference)
+            oh, ow = overlay.shape[:2]
+            if max(oh, ow) > _SERVE_MAX_SIDE:
+                s = _SERVE_MAX_SIDE / max(oh, ow)
+                overlay = cv2.resize(
+                    overlay,
+                    (int(ow * s), int(oh * s)),
+                    interpolation=cv2.INTER_AREA,
+                )
+
+            _draw_count(overlay, count)
+            print(
+                f"  [density] frame {saved_count} (video idx {target_idx}) | count={count:.1f}"
+            )
+            out_path = os.path.join(_VIDEO_FRAMES_DIR, f"frame_{saved_count:05d}.jpg")
+            cv2.imwrite(out_path, overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            saved_count += 1
+
+            with _video_processing_lock:
+                _video_processing_status["processed_frames"] = saved_count
+
+        cap.release()
+
+        with _video_processing_lock:
+            _video_processing_status["processing"] = False
+            _video_processing_status["total_frames"] = saved_count
+            if saved_count == 0:
+                _video_processing_status["error"] = "No frames could be extracted"
+    except Exception as exc:
+        with _video_processing_lock:
+            _video_processing_status["processing"] = False
+            _video_processing_status["error"] = str(exc)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+@app.post("/api/density/video/upload")
+async def density_video_upload(file: UploadFile = File(...)):
+    """
+    Accept an MP4 video file, save it, and kick off background processing.
+    Returns immediately so the frontend can poll for frames as they appear.
+    """
+    if not file.filename or not file.filename.lower().endswith(".mp4"):
+        raise HTTPException(status_code=400, detail="Only .mp4 files are supported")
+
+    with _video_processing_lock:
+        if _video_processing_status["processing"]:
+            raise HTTPException(
+                status_code=409, detail="A video is already being processed"
+            )
+
+    # Clear previous frames (both legacy .png and new .jpg)
+    for old_file in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")) + _glob.glob(
+        os.path.join(_VIDEO_FRAMES_DIR, "*.jpg")
+    ):
+        os.remove(old_file)
+
+    # Save uploaded file to a temp location using chunked streaming
+    # to avoid reading the entire video into memory at once
+    tmp_fd, tmp_path = _tempfile.mkstemp(suffix=".mp4")
+    try:
+        while True:
+            chunk = await file.read(1024 * 1024)  # 1 MB chunks
+            if not chunk:
+                break
+            os.write(tmp_fd, chunk)
+        os.close(tmp_fd)
+    except Exception:
+        os.close(tmp_fd)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise HTTPException(status_code=500, detail="Failed to save uploaded file")
+
+    # Reset status and start background thread
+    with _video_processing_lock:
+        _video_processing_status["processing"] = True
+        _video_processing_status["processed_frames"] = 0
+        _video_processing_status["total_frames"] = None
+        _video_processing_status["error"] = None
+
+    thread = _threading.Thread(
+        target=_process_video_background, args=(tmp_path,), daemon=True
+    )
+    thread.start()
+
+    return {"ok": True, "message": "Upload received, processing started"}
+
+
+@app.get("/api/density/video/status")
+def density_video_status():
+    """Return the current background processing status."""
+    with _video_processing_lock:
+        return {
+            "ok": True,
+            "processing": _video_processing_status["processing"],
+            "processed_frames": _video_processing_status["processed_frames"],
+            "total_frames": _video_processing_status["total_frames"],
+            "error": _video_processing_status["error"],
+        }
+
+
+@app.get("/api/density/video/frames")
+def density_video_frames():
+    """Return a list of processed frame filenames from the last uploaded video."""
+    files = sorted(
+        _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "frame_*.jpg"))
+        + _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "frame_*.png"))
+    )
+    filenames = [os.path.basename(f) for f in files]
+    return {"ok": True, "frames": filenames, "total": len(filenames)}
+
+
+@app.get("/api/density/video/frame/{filename}")
+def density_video_serve_frame(filename: str):
+    """Serve a processed video frame image."""
+    if not _re.match(r"^frame_\d{5}\.(png|jpg)$", filename):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    path = os.path.join(_VIDEO_FRAMES_DIR, filename)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Frame not found")
+    media = "image/jpeg" if filename.endswith(".jpg") else "image/png"
+    return FileResponse(path, media_type=media)
+
+
+# ================================================================
+# Live Crowd Density — Pi stream + CSRNet inference
+# ================================================================
 
 
 @app.get("/api/density/live_frame")
 def density_live_frame():
     """
-    Grab one frame from the Pi RTSP stream, run SmallDensityCNN (baseline) inference,
+    Grab one frame from the Pi RTSP stream, run CSRNetLite inference,
     blend the JET heatmap over the original frame, and return a PNG.
-    Falls back to the raw frame if the baseline model is unavailable or inference fails.
+    Falls back to the raw frame if the model is unavailable or inference fails.
     """
     import cv2
     import numpy as np
@@ -1024,25 +1502,8 @@ def density_live_frame():
     if frame_bgr is None:
         raise HTTPException(status_code=503, detail="Failed to read frame from stream")
 
-    # Run baseline SmallDensityCNN if available
-    out_bgr = frame_bgr
-    try:
-        import torch
-        model = _load_baseline()
-        if model is not None:
-            img_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-            tensor = torch.from_numpy(img_rgb).permute(2, 0, 1).unsqueeze(0)
-            with torch.no_grad():
-                pred = model(tensor).cpu().numpy()[0, 0]  # (H/4, W/4)
-
-            heat_norm = (pred / (pred.max() + 1e-8) * 255).astype(np.uint8)
-            heat_bgr = cv2.applyColorMap(heat_norm, cv2.COLORMAP_JET)
-
-            H, W = frame_bgr.shape[:2]
-            heat_bgr = cv2.resize(heat_bgr, (W, H), interpolation=cv2.INTER_CUBIC)
-            out_bgr = cv2.addWeighted(frame_bgr, 0.55, heat_bgr, 0.75, 0)
-    except Exception:
-        pass  # return raw frame on any inference error
+    out_bgr, count = _process_frame_csrnet(frame_bgr)
+    _draw_count(out_bgr, count)
 
     ok, buf = cv2.imencode(".png", out_bgr)
     if not ok:
