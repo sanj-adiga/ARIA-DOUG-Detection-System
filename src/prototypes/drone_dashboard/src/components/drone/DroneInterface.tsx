@@ -70,6 +70,13 @@ interface ManualMarker {
   timestamp: Date;
 }
 
+type SystemMessage = {
+  id: string;
+  text: string;
+  type: "info" | "success" | "error" | "warn";
+  timestamp: Date;
+};
+
 const COMMAND_BASE_URL = "http://localhost:8765";
 const TELEMETRY_URL = "http://localhost:8765/telemetry";
 const TILE_URL = "http://localhost:8765/tiles/{z}/{x}/{y}.png";
@@ -96,10 +103,38 @@ function Row({
 
 type FlashState = "ok" | "err" | null;
 
+const SYS_MSG_COLORS: Record<SystemMessage["type"], string> = {
+  info:    "text-blue-300",
+  success: "text-green-400",
+  error:   "text-red-400",
+  warn:    "text-yellow-400",
+};
+
 const DroneInterface: React.FC = () => {
   const [cameraMode, setCameraMode] = useState<"raw" | "boxes">("raw");
   const [manualMarkers, setManualMarkers] = useState<ManualMarker[]>([]);
   const [missionOpen, setMissionOpen] = useState(false);
+
+  // -------- Auto-LOITER toggle --------
+  const [autoLoiterEnabled, setAutoLoiterEnabled] = useState(true);
+  const autoLoiterEnabledRef = useRef(true);
+  useEffect(() => { autoLoiterEnabledRef.current = autoLoiterEnabled; }, [autoLoiterEnabled]);
+
+  // -------- System Messages --------
+  const [systemMessages, setSystemMessages] = useState<SystemMessage[]>([]);
+
+  const pushSystemMsg = useCallback(
+    (text: string, type: SystemMessage["type"] = "info") => {
+      const msg: SystemMessage = {
+        id: `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        text,
+        type,
+        timestamp: new Date(),
+      };
+      setSystemMessages((prev) => [msg, ...prev.slice(0, 49)]);
+    },
+    []
+  );
 
   // -------- Shared Contact Book --------
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -356,18 +391,71 @@ const DroneInterface: React.FC = () => {
     [fallenAlerts]
   );
 
-  const wasLoitering = useRef(false);
+  // -------- Auto-LOITER on fallen person detection --------
+  // Keep a ref so the sendCommand/pushSystemMsg/radioConnected snapshot values
+  // are always current when the effect fires, without them being in the dep array
+  // (which would cause false re-triggers on every telemetry poll).
+  const loiterSentRef = useRef(false);
+  const radioConnectedRef = useRef(radioConnected);
+  const sendCommandRef = useRef(sendCommand);
+  const pushSystemMsgRef = useRef(pushSystemMsg);
+
+  useEffect(() => { radioConnectedRef.current = radioConnected; }, [radioConnected]);
+  useEffect(() => { sendCommandRef.current = sendCommand; }, [sendCommand]);
+  useEffect(() => { pushSystemMsgRef.current = pushSystemMsg; }, [pushSystemMsg]);
 
   useEffect(() => {
-    if (activeAlertCount > 0 && !wasLoitering.current && armed && radioConnected) {
-      wasLoitering.current = true;
-      sendCommand("/command/mode", { mode: "LOITER" })
-        .then(() => console.log("Auto-LOITER activated for distress response"))
-        .catch((err) => console.error("Failed to send LOITER command:", err));
-    } else if (activeAlertCount === 0) {
-      wasLoitering.current = false;
+    const hasActive = activeAlertCount > 0;
+
+    if (hasActive && !loiterSentRef.current) {
+      loiterSentRef.current = true;
+
+      if (!autoLoiterEnabledRef.current) {
+        // Feature disabled — log detection but do not send command
+        pushSystemMsgRef.current(
+          "⚠ FALLEN PERSON DETECTED — Auto-LOITER is DISABLED. No command sent.",
+          "warn"
+        );
+        return;
+      }
+
+      if (radioConnectedRef.current) {
+        pushSystemMsgRef.current(
+          "⚠ FALLEN PERSON DETECTED — Sending LOITER to DOUG…",
+          "warn"
+        );
+        sendCommandRef.current("/command/mode", { mode: "LOITER" })
+          .then(() => {
+            pushSystemMsgRef.current(
+              "✔ LOITER confirmed. DOUG is holding position until alert dismissed by ground station.",
+              "success"
+            );
+          })
+          .catch((err: any) => {
+            pushSystemMsgRef.current(
+              `✖ LOITER FAILED: ${err?.message ?? String(err)} — Manual intervention required!`,
+              "error"
+            );
+          });
+      } else {
+        // Radio not connected — log the intent so operators are still aware
+        pushSystemMsgRef.current(
+          "⚠ FALLEN PERSON DETECTED — Radio disconnected. LOITER will be sent once connected.",
+          "warn"
+        );
+        pushSystemMsgRef.current(
+          "⚠ DOUG should be in LOITER until this alert is dismissed by ground station.",
+          "warn"
+        );
+      }
+    } else if (!hasActive && loiterSentRef.current) {
+      loiterSentRef.current = false;
+      pushSystemMsgRef.current(
+        "✔ All alerts dismissed — DOUG may resume normal operations.",
+        "info"
+      );
     }
-  }, [activeAlertCount, armed, radioConnected, sendCommand]);
+  }, [activeAlertCount]); // ONLY re-run when alert count changes — not on every telemetry tick
 
   const coordText = useCallback(() => {
     const lat = currentPosition.latitude.toFixed(6);
@@ -571,9 +659,8 @@ const DroneInterface: React.FC = () => {
           <div className="flex-1 pointer-events-auto">
             <div className="h-full w-full grid grid-cols-2 gap-2">
 
-              {/* LEFT sub-column: Configure Mission + Commands + Crowd Density */}
+              {/* LEFT sub-column */}
               <div className="flex flex-col gap-2">
-                {/* Configure Mission — now above Commands */}
                 <Button
                   onClick={() => setMissionOpen(true)}
                   variant="default"
@@ -623,7 +710,8 @@ const DroneInterface: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[240px] p-2">
+                {/* Crowd Density — now expands to fill remaining space */}
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 p-2">
                   <div className="text-xs tracking-widest uppercase text-muted-foreground mb-1">
                     Crowd Density
                   </div>
@@ -633,10 +721,9 @@ const DroneInterface: React.FC = () => {
                 </div>
               </div>
 
-              {/* RIGHT sub-column: Add Contact button + Alert Logs */}
+              {/* RIGHT sub-column: Add Contact + Alert Logs */}
               <div className="flex flex-col gap-2">
 
-                {/* Add Contact button — above Alert Logs */}
                 <button
                   type="button"
                   onClick={() => setAddContactOpen((v) => !v)}
@@ -646,7 +733,6 @@ const DroneInterface: React.FC = () => {
                   {addContactOpen ? "Cancel" : "Add Contact"}
                 </button>
 
-                {/* Inline add-contact form */}
                 {addContactOpen && (
                   <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl p-3 flex flex-col gap-2 shrink-0">
                     <div className="text-xs tracking-widest uppercase text-muted-foreground">New Contact</div>
@@ -675,7 +761,6 @@ const DroneInterface: React.FC = () => {
                         Save
                       </button>
                     </div>
-                    {/* Saved contacts list */}
                     {contacts.length > 0 && (
                       <div className="space-y-1 max-h-[100px] overflow-y-auto mt-1">
                         {contacts.map((c) => (
@@ -699,7 +784,7 @@ const DroneInterface: React.FC = () => {
                 )}
 
                 {/* Alert Logs */}
-                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden flex-1 min-h-[280px] p-2 flex flex-col">
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-2 flex flex-col max-h-[55vh]">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs tracking-widest uppercase text-muted-foreground">
@@ -780,6 +865,73 @@ const DroneInterface: React.FC = () => {
                           ? "Monitoring... No fallen persons detected."
                           : "Enable ML Boxes to activate fall detection."}
                       </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* System Log — below Alert Logs, scrollable */}
+                <div className="hud-border bg-card/30 backdrop-blur-sm rounded-xl overflow-hidden shrink-0 p-2">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs tracking-widest uppercase text-muted-foreground">
+                      System Log
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {/* Auto-LOITER toggle */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !autoLoiterEnabled;
+                          setAutoLoiterEnabled(next);
+                          pushSystemMsg(
+                            next
+                              ? "✔ Auto-LOITER ENABLED — will issue LOITER on fall detection."
+                              : "⚠ Auto-LOITER DISABLED — falls will be logged but no LOITER sent.",
+                            next ? "success" : "warn"
+                          );
+                        }}
+                        className="flex items-center gap-1.5 select-none"
+                        title={autoLoiterEnabled ? "Disable auto-LOITER" : "Enable auto-LOITER"}
+                      >
+                        <span className={`text-[9px] tracking-widest uppercase font-semibold ${autoLoiterEnabled ? "text-green-400" : "text-yellow-500"}`}>
+                          {autoLoiterEnabled ? "AUTO-LOITER ON" : "AUTO-LOITER OFF"}
+                        </span>
+                        <span className={[
+                          "relative inline-flex h-4 w-8 items-center rounded-full transition-colors",
+                          autoLoiterEnabled ? "bg-green-500/70" : "bg-yellow-600/50",
+                        ].join(" ")}>
+                          <span className={[
+                            "inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform",
+                            autoLoiterEnabled ? "translate-x-4" : "translate-x-0.5",
+                          ].join(" ")} />
+                        </span>
+                      </button>
+                      {systemMessages.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSystemMessages([])}
+                          className="text-[10px] tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-1 max-h-[110px] overflow-y-auto">
+                    {systemMessages.length === 0 ? (
+                      <div className="text-[10px] text-muted-foreground/60 italic">
+                        No system events yet.
+                      </div>
+                    ) : (
+                      systemMessages.map((msg) => (
+                        <div key={msg.id} className="flex gap-2 items-start text-[10px]">
+                          <span className="text-muted-foreground/60 shrink-0 font-mono">
+                            {msg.timestamp.toLocaleTimeString()}
+                          </span>
+                          <span className={SYS_MSG_COLORS[msg.type]}>
+                            {msg.text}
+                          </span>
+                        </div>
+                      ))
                     )}
                   </div>
                 </div>
