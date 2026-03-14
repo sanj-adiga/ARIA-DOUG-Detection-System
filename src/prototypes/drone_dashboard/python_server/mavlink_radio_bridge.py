@@ -1105,7 +1105,7 @@ _video_processing_status = {
 
 _DENSITY_SRC = os.path.abspath(os.path.join(BASE_DIR, "../../crowd_density/src"))
 _CSRNET_CKPT = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_try.pt")
+    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_decent.pt")
 )
 
 # Directory to store processed video frames (cleared on each new upload AND on startup)
