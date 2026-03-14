@@ -24,3 +24,4 @@ python_server/_video_density_frames/*.png
 *.njsproj
 *.sln
 *.sw?
+*.pyc
