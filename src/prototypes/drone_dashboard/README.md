@@ -1,259 +1,144 @@
 # Drone Dashboard
 
-A Vite-based dashboard for monitoring and controlling drones via a Raspberry Pi server.
+Ground-station web dashboard (Vite + React + TypeScript) for drone telemetry, command/control, offline mapping, and live video.
 
-## Overview
+This folder is a self-contained prototype app: it includes the frontend under `src/` and a Python backend prototype under `python_server/`.
 
-The Raspberry Pi acts as the central communication hub between the flight controller, camera system, and the ground station dashboard.
+## Tech stack
 
-It provides:
+- Frontend: Vite + React 18 + TypeScript, TailwindCSS, shadcn/ui
+- Routing/data: react-router, @tanstack/react-query
+- Maps: Leaflet + react-leaflet (offline tiles)
+- Backend prototypes: Flask (telemetry/tiles/commands, video + detections), FastAPI (radio bridge prototype)
 
-- A telemetry API endpoint consumed by the frontend
-- A raw camera video stream
-- An ML-annotated video stream (currently mock-integrated)
-- Offline map tiles for GPS tracking without internet connectivity
-- A Wi-Fi access point for direct ground station connection
-
----
-
-## Prerequisites
-
-- **Raspberry Pi**: Python 3.x installed
-- **Development Machine**: Node.js and npm installed
-
----
-
-## Project Structure
+## Project layout
 
 ```
 drone_dashboard/
-├── python_server/
-│   ├── create_ap.py      # Wi-Fi access point setup
-│   ├── server.py         # Telemetry server
-│   └── stream_server.py  # Camera streaming server
-└── src/                  # Vite application source code
-    ├── components/drone/ # Drone-specific UI components
-    └── pages/           # Application pages
+    python_server/          # Backend prototypes (run on Pi or locally)
+    public/                 # Static assets
+    src/                    # React app
+    docs/                   # Notes/screenshots (if any)
 ```
 
----
+## Frontend quickstart
 
-## Setup and Running
-
-### 1. Raspberry Pi Backend Setup
-
-On your Raspberry Pi, navigate to the `python_server` directory. You only need to put the Python scripts from the `python_server` directory onto the Pi.
-
-#### Start Wi-Fi Access Point
+Prereqs: Node.js 18+.
 
 ```bash
-python python_server/create_ap.py
-```
-
-This creates a Wi-Fi network named "Pi-Drone" with default gateway IP `10.42.0.1`.
-
-#### Start Telemetry Server
-
-```bash
-python python_server/server.py
-```
-
-The telemetry server runs at `http://10.42.0.1/telemetry` and handles drone communication.
-
-#### Start Stream Server
-
-```bash
-python python_server/stream_server.py
-```
-
-This serves both raw and ML-annotated video streams.
-
----
-
-### 2. Network Configuration
-
-#### Get the Raspberry Pi IP Address
-
-On the Pi, open the terminal and type:
-
-```bash
-hostname -I
-# This will output the IP of the Pi (should be 10.42.0.1 after create_ap.py has run)
-```
-
-#### Configure Frontend Video URLs
-
-Navigate to `src/components/drone/CameraFeed.tsx` and update the video stream URLs:
-
-```typescript
-const RAW_URL = "http://10.42.0.1:8889/cam";
-const BOX_URL = "http://10.42.0.247:8890/cam_boxes_page";
-```
-
-**Default Network Configuration:**
-
-- Raspberry Pi IP: `10.42.0.1`
-- Ground Station IP: `10.42.0.247`
-- Raw video port: `8889`
-- ML stream port: `8890`
-
-If these values change, update the frontend constants accordingly.
-
----
-
-### 3. Vite Dashboard Setup
-
-On your development machine, in the main project directory:
-
-```bash
-# Install dependencies (first time only)
+# from drone_dashboard/
 npm install
-
-# Start the development server
 npm run dev
 ```
 
-The Vite dashboard will be available at `http://localhost:8080`.
+- Dev server: http://localhost:8080
+- Build: `npm run build`
+- Preview production build: `npm run preview`
+- Lint: `npm run lint`
 
----
+Notee: this repo includes both `package-lock.json` and `bun.lockb`. Use npm by default (matches the lockfile most people have), or Bun if that’s what your machine is set up for.
 
-## Services
+## Backend quickstart (Python prototypes)
 
-### 1. Telemetry Server (`server.py`)
+All backend scripts live under `python_server/`.
 
-Runs the main backend API on the Raspberry Pi.
+### 1) Telemetry + offline tiles + basic commands (Flask)
 
-**Telemetry Endpoint:**
+Runs:
 
-```
-http://10.42.0.1/telemetry
-```
+- `GET /telemetry` (dashboard polling)
+- `GET /tiles/{z}/{x}/{y}.png` (offline map tiles)
+- `POST /command/*` (arm/disarm/mode/rtl/land)
 
-The frontend dashboard polls this endpoint to receive flight data.
+Default port in code: `8000`.
 
-**Data Flow:**
+```bash
+# from drone_dashboard/
+python -m venv .venv
 
-```
-Pixhawk → Raspberry Pi → /telemetry → Frontend
-```
+# activate (pick one)
+# PowerShell:
+.venv\Scripts\Activate.ps1
+# cmd.exe:
+.venv\Scripts\activate.bat
+# Git Bash:
+source .venv/Scripts/activate
 
----
-
-### 2. Stream Server (`stream_server.py`)
-
-Handles camera streaming and ML video forwarding.
-
-#### Raw Camera Stream
-
-Served at:
-
-```
-http://10.42.0.1:8889/cam
-```
-
-#### ML Annotated Stream
-
-Served at:
-
-```
-http://10.42.0.247:8890/cam_boxes_page
+pip install -r python_server/requirements.txt
+python python_server/server.py
 ```
 
-**Notes:**
+Health check: http://localhost:8000/health
 
-- `stream_server.py` currently runs a mock ML model
-- Full ML model integration is pending
-- The actual ML model runs on the ground station
-- The Raspberry Pi forwards or serves the annotated stream
+MBTiles status: http://localhost:8000/mbtiles_status
 
----
+### 2) Live video + detection overlays (Flask + OpenCV + Ultralytics)
 
-### 3. Wi-Fi Access Point (`create_ap.py`)
+Runs (single port):
 
-Creates and manages the Raspberry Pi access point.
+- `GET /cam` (MJPEG raw)
+- `GET /cam_boxes` (MJPEG annotated)
+- `GET /detections` (JSON counters)
 
-**Default gateway IP:** `10.42.0.1`
+Default port in code: `8890`.
 
-The ground station connects to this network to access telemetry and video streams.
+```bash
+# webcam
+python python_server/stream_server.py --source 0 --port 8890
 
----
-
-### 4. Offline Map Tiles (`server.py`)
-
-Serves pre-downloaded MBTiles for offline mapping capability.
-
-#### Map Tile Endpoint
-
-Served at:
-
-```
-http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png
+# or a file (handy for demos)
+python python_server/stream_server.py --source python_server/input_1080p.mp4 --port 8890 #This is an example file name, feel free to use any crowd drone footage, just make sure the resolution is 1080p max
 ```
 
-Frontend reference (in `OfflineDroneMap.tsx`):
+Try in a browser:
 
-```typescript
-const TILE_URL = "http://10.42.0.1:8000/tiles/{z}/{x}/{y}.png";
+- http://localhost:8890/cam_page
+- http://localhost:8890/cam_boxes_page
+
+### 3) Radio bridge prototype (FastAPI)
+
+`python_server/mavlink_radio_bridge.py` defines a FastAPI `app`, intended to be run with Uvicorn (no `__main__` block).
+
+Example:
+
+```bash
+pip install -r python_server/requirements.txt
+cd python_server
+uvicorn mavlink_radio_bridge:app --host 0.0.0.0 --port 8765
 ```
 
-**Purpose:**
+## Configure the frontend endpoints
 
-The system uses offline map tiles to enable GPS tracking and visualization without requiring internet connectivity. This is critical for drone operations in remote areas or when operating on the isolated Pi-Drone network.
+The frontend currently uses hard-coded URLs in a few components (not env vars yet). If your backend is not on the same machine/port, update these constants:
 
-**Features:**
+- Telemetry/commands/tiles base URL: `http://localhost:8765`
+    - `src/components/drone/DroneInterface.tsx`
+    - `src/components/drone/DroneMapContainer.tsx`
+    - `src/components/drone/OfflineDroneMap.tsx`
 
-- Displays drone current position with marker
-- Renders GPS trail polyline showing flight path history
-- Supports manual markers for waypoints or points of interest
-- Interactive map with zoom and pan capabilities using Leaflet
+- Video URLs:
+    - `src/components/drone/CameraFeed.tsx`
 
-**Data Flow:**
+Important: the default Flask telemetry server in `python_server/server.py` currently runs on **port 8000**, while the React code points at **8765**. Either:
 
-```
-MBTiles file → Raspberry Pi → /tiles/{z}/{x}/{y}.png → Frontend Map
-GPS data → Telemetry → Map markers and polyline
-```
+1) Run a backend on `8765` (e.g., Uvicorn for the FastAPI prototype), or
+2) Change the React constants to `http://localhost:8000`.
 
-**Setup:**
+Similarly, `python_server/stream_server.py` serves both `/cam` and `/cam_boxes` on the **same port** (default `8890`). If the raw feed isn’t showing, check the `RAW_URL`/`MJPEG_URL` constants in `CameraFeed.tsx`.
 
-1. Place your `.mbtiles` file on the Raspberry Pi
-2. Configure `server.py` to serve tiles from the MBTiles file
-3. Ensure the tile endpoint matches the `TILE_URL` in `OfflineDroneMap.tsx`
+## Raspberry Pi notes
 
-The frontend automatically requests map tiles as users pan and zoom, with all tiles served locally from the Raspberry Pi.
+- `python_server/create_ap.py` uses `nmcli` to create an AP named `Pi-Drone`.
+- The video/detection stack (`torch`, `ultralytics`, `opencv-python`) can be heavy on a Pi. For Pi deployments, expect to tune model sizes, run on a more capable ground station, or treat `stream_server.py` as a local-dev demo.
 
----
+## What’s implemented
 
-## Usage
+- Live telemetry polling + UI panels
+- Offline map tile rendering + flight trail
+- Basic command endpoints on the Flask telemetry server
+- MJPEG streaming endpoints with optional detection overlays
 
-1. Ensure the Raspberry Pi server is running and accessible
-2. Connect to the Raspberry Pi Wi-Fi network named "Pi-Drone" on a separate computer
-3. Start the Vite development server on your development machine
-4. Open the dashboard in your browser
-5. Monitor drone status, GPS data, and camera feed through the interface (ensure a webcam is plugged into the Raspberry Pi)
+If you want, I can also:
 
-Once everything is running and the frontend device is connected to the Pi, the live video feed will automatically show up.
-
----
-
-## Current Status
-
-- Telemetry endpoint functional
-- Raw camera streaming functional
-- Offline map tiles functional
-- ML stream currently uses a mock model
-- Full ML integration pending
-
----
-
-## Summary
-
-The Drone Dashboard system enables:
-
-- Real-time telemetry monitoring from the flight controller
-- Live raw camera video streaming
-- ML-annotated video forwarding (in development)
-- Offline GPS mapping and flight path visualization
-- Direct Wi-Fi network connection between drone and ground station
-
-The Raspberry Pi acts as the networking and streaming bridge between the drone hardware and the ground station dashboard.
+- Convert hard-coded URLs to Vite env vars (`VITE_API_BASE`, `VITE_STREAM_BASE`) and update the code accordingly.
+- Align the Python ports to the frontend defaults (or vice versa) so it “just works” out of the box.
