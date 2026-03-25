@@ -3,25 +3,25 @@
  *
  * Two modes selectable via tabs:
  *
- * "Video" — upload an MP4 file. The backend extracts frames (~1 fps),
- *   runs CSRNetLite inference, and stores blended overlay PNGs.
- *   Auto-advances every 3 s, loops, with manual prev/next.
+ * "Video" — pre-loaded videos from the heatmap-videos folder are processed
+ *   automatically on server startup. The slideshow displays the resulting
+ *   density overlay frames and auto-advances every 3 s with manual prev/next.
  *
- * "Live Stream" — connects to the Pi RTSP stream via the backend.
+ * "Live Stream" — connects to the webcam stream via the backend.
  *   Every 5 s the backend grabs one frame, runs CSRNetLite inference,
  *   blends the JET heatmap over the original, and returns a PNG.
- *   A "Connect to Pi Stream" button starts polling; "Disconnect" stops it.
+ *   A "Connect to Stream" button starts polling; "Disconnect" stops it.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Upload,
   ChevronLeft,
   ChevronRight,
   Loader2,
   Radio,
   Signal,
   WifiOff,
+  Video,
 } from "lucide-react";
 
 const API_BASE = "http://localhost:8765";
@@ -52,7 +52,7 @@ const CrowdDensitySlideshow: React.FC<Props> = ({ className = "" }) => {
               : "bg-card/30 text-muted-foreground hover:bg-card/50"
           }`}
         >
-          <Upload size={9} />
+          <Video size={9} />
           Video
         </button>
         <button
@@ -74,18 +74,16 @@ const CrowdDensitySlideshow: React.FC<Props> = ({ className = "" }) => {
   );
 };
 
-// ── Video upload + slideshow pane ─────────────────────────────────────────────
+// ── Video preloaded slideshow pane ─────────────────────────────────────────────
 const VideoPane: React.FC = () => {
   const [frames, setFrames] = useState<string[]>([]);
   const [idx, setIdx] = useState(0);
-  const [uploading, setUploading] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [processedCount, setProcessedCount] = useState(0);
   const [totalEstimate, setTotalEstimate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
@@ -120,7 +118,6 @@ const VideoPane: React.FC = () => {
         // Processing finished
         if (!statusData.processing) {
           setProcessing(false);
-          setUploading(false);
           return true; // signal to stop polling
         }
       }
@@ -132,17 +129,13 @@ const VideoPane: React.FC = () => {
 
   const startPolling = useCallback(() => {
     stopPolling();
-    // Poll immediately, then on interval
-    pollFrames().then((done) => {
-      if (done) return; // already finished, no need for interval
-      pollRef.current = setInterval(async () => {
-        const finished = await pollFrames();
-        if (finished) stopPolling();
-      }, POLL_INTERVAL_MS);
-    });
+    pollRef.current = setInterval(async () => {
+      const finished = await pollFrames();
+      if (finished) stopPolling();
+    }, POLL_INTERVAL_MS);
   }, [pollFrames, stopPolling]);
 
-  // Check for existing processed frames on mount (and check if a job is running)
+  // Auto-poll on mount — frames are pre-loaded on the server
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -168,7 +161,10 @@ const VideoPane: React.FC = () => {
           startPolling();
         }
       } catch {
-        // Server not up yet — no-op
+        // Server not up yet — retry after a delay
+        setTimeout(() => {
+          if (alive) startPolling();
+        }, 3000);
       }
     })();
     return () => {
@@ -200,62 +196,7 @@ const VideoPane: React.FC = () => {
     [frames.length]
   );
 
-  const handleUpload = useCallback(async (file: File) => {
-    setUploading(true);
-    setProcessing(true);
-    setError(null);
-    setFrames([]);
-    setIdx(0);
-    setProcessedCount(0);
-    setTotalEstimate(null);
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const res = await fetch(`${API_BASE}/api/density/video/upload`, {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.ok) {
-        throw new Error(data.detail || "Upload failed");
-      }
-
-      // Upload accepted — start polling for frames as they are processed
-      setUploading(false);
-      startPolling();
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-      setUploading(false);
-      setProcessing(false);
-    }
-  }, [startPolling]);
-
-  const onFileChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) handleUpload(file);
-      // Reset input so re-selecting the same file triggers onChange
-      e.target.value = "";
-    },
-    [handleUpload]
-  );
-
   const currentFrame = frames[idx] ?? null;
-
-  // Uploading (before backend accepted) — full spinner
-  if (uploading && frames.length === 0) {
-    return (
-      <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-2 text-muted-foreground">
-        <Loader2 className="animate-spin" size={22} />
-        <span className="text-xs tracking-wider">
-          Uploading video…
-        </span>
-      </div>
-    );
-  }
 
   // Processing with no frames yet — waiting for first frame
   if (processing && frames.length === 0) {
@@ -263,7 +204,7 @@ const VideoPane: React.FC = () => {
       <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-2 text-muted-foreground">
         <Loader2 className="animate-spin" size={22} />
         <span className="text-xs tracking-wider">
-          Processing video with CSRNet…
+          Processing videos with CSRNet…
         </span>
         <span className="text-[10px] text-muted-foreground/60">
           {totalEstimate
@@ -276,32 +217,17 @@ const VideoPane: React.FC = () => {
     );
   }
 
-  // No frames yet — show upload prompt
+  // No frames yet — show loading message
   if (frames.length === 0) {
     return (
       <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Upload size={28} className="opacity-40" />
+        <Loader2 className="animate-spin" size={22} />
         <span className="text-[11px] tracking-wider text-center px-4">
-          Upload an MP4 video for crowd density analysis
+          Loading pre-processed heatmap frames…
         </span>
         {error && (
           <span className="text-[10px] text-red-400/80 text-center px-4">{error}</span>
         )}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/mp4,.mp4"
-          onChange={onFileChange}
-          className="hidden"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="hud-border bg-primary/20 hover:bg-primary/30 text-foreground rounded px-3 py-1.5 text-[11px] tracking-wider uppercase flex items-center gap-1.5 transition-colors"
-        >
-          <Upload size={12} />
-          Select MP4 File
-        </button>
       </div>
     );
   }
@@ -347,22 +273,6 @@ const VideoPane: React.FC = () => {
         <span className="flex-1 text-[10px] font-mono text-muted-foreground truncate leading-none">
           {currentFrame}
         </span>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/mp4,.mp4"
-          onChange={onFileChange}
-          className="hidden"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="hud-border bg-card/50 rounded px-2 py-1 text-[10px] tracking-wider uppercase flex items-center gap-1 hover:bg-card/70 transition-colors"
-          title="Upload new video"
-        >
-          <Upload size={11} />
-          New Video
-        </button>
         <button
           type="button"
           onClick={() => goTo(1)}
@@ -447,7 +357,7 @@ const LivePane: React.FC = () => {
       <div className="flex-1 rounded-lg bg-background/40 flex flex-col items-center justify-center gap-3 text-muted-foreground">
         <Signal size={28} className="opacity-40" />
         <span className="text-[11px] tracking-wider text-center px-4">
-          Connect to Pi stream for live crowd density analysis
+          Connect to stream for live crowd density analysis
         </span>
         <button
           type="button"
@@ -455,7 +365,7 @@ const LivePane: React.FC = () => {
           className="hud-border bg-primary/20 hover:bg-primary/30 text-foreground rounded px-3 py-1.5 text-[11px] tracking-wider uppercase flex items-center gap-1.5 transition-colors"
         >
           <Radio size={12} />
-          Connect to Pi Stream
+          Connect to Stream
         </button>
       </div>
     );

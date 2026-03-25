@@ -75,6 +75,12 @@ class MissionUploadReq(BaseModel):
 
 
 # -----------------------------
+# Optional fake GPS override (set via env vars)
+# -----------------------------
+_FAKE_GPS_LAT = float(os.environ["FAKE_GPS_LAT"]) if os.environ.get("FAKE_GPS_LAT") else None
+_FAKE_GPS_LON = float(os.environ["FAKE_GPS_LON"]) if os.environ.get("FAKE_GPS_LON") else None
+
+# -----------------------------
 # Shared state (telemetry cache)
 # -----------------------------
 state_lock = threading.Lock()
@@ -87,7 +93,11 @@ telemetry: Dict[str, Any] = {
     "mode_id": None,
     "attitude": {"pitch": None, "roll": None, "yaw": None},
     "battery": {"current": None, "voltage": None},
-    "currentPosition": None,
+    "currentPosition": (
+        {"latitude": _FAKE_GPS_LAT, "longitude": _FAKE_GPS_LON}
+        if _FAKE_GPS_LAT is not None and _FAKE_GPS_LON is not None
+        else None
+    ),
     "gps": {"fix_type": None, "satellites": None},
     "link": {
         "serialOpen": False,  # COM port open
@@ -345,6 +355,9 @@ def mav_reader_loop():
             elif mtype == "GLOBAL_POSITION_INT":
                 lat = msg.lat / 1e7
                 lon = msg.lon / 1e7
+                if _FAKE_GPS_LAT is not None and _FAKE_GPS_LON is not None:
+                    lat = _FAKE_GPS_LAT
+                    lon = _FAKE_GPS_LON
                 rel_alt_m = (
                     (msg.relative_alt / 1000.0)
                     if hasattr(msg, "relative_alt")
@@ -1120,6 +1133,9 @@ for _old in _glob.glob(os.path.join(_VIDEO_FRAMES_DIR, "*.png")) + _glob.glob(
 # Override via env var when testing locally without a Pi
 _LIVE_STREAM_URL = os.environ.get("DENSITY_STREAM_URL", "rtsp://10.42.0.1:8554/cam")
 
+# Optional: pre-load heatmap videos from a folder on startup
+_HEATMAP_VIDEOS_DIR = os.environ.get("HEATMAP_VIDEOS_DIR", "")
+
 _csrnet_model = None
 
 
@@ -1299,7 +1315,7 @@ def _draw_count(frame, count):
 _NUM_SAMPLE_FRAMES = 10  # number of evenly-spaced frames to extract
 
 
-def _process_video_background(tmp_path: str):
+def _process_video_background(tmp_path: str, *, delete_after: bool = True, frame_offset: int = 0):
     """Extract N evenly-spaced frames from the video, run CSRNet on each."""
     import cv2
 
@@ -1309,19 +1325,16 @@ def _process_video_background(tmp_path: str):
             with _video_processing_lock:
                 _video_processing_status["processing"] = False
                 _video_processing_status["error"] = "Could not open video file"
-            return
+            return 0
 
         total_video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if total_video_frames <= 0:
             with _video_processing_lock:
                 _video_processing_status["processing"] = False
                 _video_processing_status["error"] = "Could not determine frame count"
-            return
+            return 0
 
         n_samples = min(_NUM_SAMPLE_FRAMES, total_video_frames)
-
-        with _video_processing_lock:
-            _video_processing_status["total_frames"] = n_samples
 
         # Compute evenly-spaced frame indices
         sample_indices = [
@@ -1353,30 +1366,79 @@ def _process_video_background(tmp_path: str):
                 )
 
             _draw_count(overlay, count)
+            global_idx = frame_offset + saved_count
             print(
-                f"  [density] frame {saved_count} (video idx {target_idx}) | count={count:.1f}"
+                f"  [density] frame {global_idx} (video idx {target_idx}) | count={count:.1f}"
             )
-            out_path = os.path.join(_VIDEO_FRAMES_DIR, f"frame_{saved_count:05d}.jpg")
+            out_path = os.path.join(_VIDEO_FRAMES_DIR, f"frame_{global_idx:05d}.jpg")
             cv2.imwrite(out_path, overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
             saved_count += 1
 
             with _video_processing_lock:
-                _video_processing_status["processed_frames"] = saved_count
+                _video_processing_status["processed_frames"] = frame_offset + saved_count
 
         cap.release()
 
         with _video_processing_lock:
-            _video_processing_status["processing"] = False
-            _video_processing_status["total_frames"] = saved_count
-            if saved_count == 0:
+            _video_processing_status["total_frames"] = frame_offset + saved_count
+            if saved_count == 0 and frame_offset == 0:
                 _video_processing_status["error"] = "No frames could be extracted"
+        return saved_count
     except Exception as exc:
         with _video_processing_lock:
             _video_processing_status["processing"] = False
             _video_processing_status["error"] = str(exc)
+        return 0
     finally:
-        if os.path.exists(tmp_path):
+        if delete_after and os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+def _preload_heatmap_videos(folder: str):
+    """Process all .mov/.mp4 videos from *folder* into density heatmap frames."""
+    video_exts = (".mov", ".mp4", ".avi", ".mkv")
+    videos = sorted(
+        f for f in os.listdir(folder)
+        if os.path.isfile(os.path.join(folder, f)) and f.lower().endswith(video_exts)
+    )
+    if not videos:
+        print(f"  [density] No videos found in {folder}")
+        with _video_processing_lock:
+            _video_processing_status["processing"] = False
+        return
+
+    print(f"  [density] Pre-loading {len(videos)} video(s) from {folder}")
+    with _video_processing_lock:
+        _video_processing_status["processing"] = True
+        _video_processing_status["processed_frames"] = 0
+        _video_processing_status["total_frames"] = None
+        _video_processing_status["error"] = None
+
+    offset = 0
+    for vname in videos:
+        vpath = os.path.join(folder, vname)
+        print(f"  [density] Processing {vname} (offset={offset})...")
+        saved = _process_video_background(vpath, delete_after=False, frame_offset=offset)
+        offset += saved
+
+    with _video_processing_lock:
+        _video_processing_status["processing"] = False
+        _video_processing_status["total_frames"] = offset
+    print(f"  [density] Pre-load complete — {offset} total frames")
+
+
+# Kick off preloading in a background thread if HEATMAP_VIDEOS_DIR is set
+if _HEATMAP_VIDEOS_DIR and os.path.isdir(_HEATMAP_VIDEOS_DIR):
+    _threading.Thread(
+        target=_preload_heatmap_videos, args=(_HEATMAP_VIDEOS_DIR,), daemon=True
+    ).start()
+
+
+def _process_uploaded_video(tmp_path: str):
+    """Wrapper for single-video upload: sets processing=False when done."""
+    _process_video_background(tmp_path, delete_after=True, frame_offset=0)
+    with _video_processing_lock:
+        _video_processing_status["processing"] = False
 
 
 @app.post("/api/density/video/upload")
@@ -1424,7 +1486,7 @@ async def density_video_upload(file: UploadFile = File(...)):
         _video_processing_status["error"] = None
 
     thread = _threading.Thread(
-        target=_process_video_background, args=(tmp_path,), daemon=True
+        target=_process_uploaded_video, args=(tmp_path,), daemon=True
     )
     thread.start()
 
@@ -1475,32 +1537,51 @@ def density_video_serve_frame(filename: str):
 @app.get("/api/density/live_frame")
 def density_live_frame():
     """
-    Grab one frame from the Pi RTSP stream, run CSRNetLite inference,
-    blend the JET heatmap over the original frame, and return a PNG.
+    Grab one frame from the Pi RTSP stream (or webcam snapshot endpoint),
+    run CSRNetLite inference, blend the JET heatmap over the original frame,
+    and return a PNG.
     Falls back to the raw frame if the model is unavailable or inference fails.
     """
     import cv2
     import numpy as np
 
-    cap = cv2.VideoCapture(_LIVE_STREAM_URL)
-    if not cap.isOpened():
-        raise HTTPException(
-            status_code=503,
-            detail=f"Cannot open stream: {_LIVE_STREAM_URL}",
-        )
+    # If the stream URL is an HTTP endpoint (e.g. stream_server /snapshot),
+    # fetch a single JPEG via HTTP instead of opening a VideoCapture.
+    if _LIVE_STREAM_URL.startswith("http://") or _LIVE_STREAM_URL.startswith("https://"):
+        import requests as _req
 
-    try:
-        # Read several frames to flush buffered/stale data and get the freshest one
-        frame_bgr = None
-        for _ in range(5):
-            ret, frame = cap.read()
-            if ret and frame is not None:
-                frame_bgr = frame
-    finally:
-        cap.release()
+        try:
+            r = _req.get(_LIVE_STREAM_URL, timeout=5)
+            r.raise_for_status()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cannot fetch snapshot from {_LIVE_STREAM_URL}: {exc}",
+            )
+        arr = np.frombuffer(r.content, dtype=np.uint8)
+        frame_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame_bgr is None:
+            raise HTTPException(status_code=503, detail="Failed to decode snapshot JPEG")
+    else:
+        cap = cv2.VideoCapture(_LIVE_STREAM_URL)
+        if not cap.isOpened():
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cannot open stream: {_LIVE_STREAM_URL}",
+            )
 
-    if frame_bgr is None:
-        raise HTTPException(status_code=503, detail="Failed to read frame from stream")
+        try:
+            # Read several frames to flush buffered/stale data and get the freshest one
+            frame_bgr = None
+            for _ in range(5):
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    frame_bgr = frame
+        finally:
+            cap.release()
+
+        if frame_bgr is None:
+            raise HTTPException(status_code=503, detail="Failed to read frame from stream")
 
     out_bgr, count = _process_frame_csrnet(frame_bgr)
     _draw_count(out_bgr, count)

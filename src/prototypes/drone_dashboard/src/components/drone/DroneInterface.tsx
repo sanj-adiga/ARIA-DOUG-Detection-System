@@ -190,7 +190,7 @@ const DroneInterface: React.FC = () => {
     alertMessage?: string;
   } | null>(null);
 
-  const { alerts: fallenAlerts, clearAlerts, toggleAlert } = useFallenAlerts(cameraMode === "boxes", currentPosition);
+  const { alerts: fallenAlerts, clearAlerts, toggleAlert } = useFallenAlerts(true, currentPosition, cameraMode);
 
   const radioSerialOpen = telemetry?.link?.serialOpen === true;
   const radioConnected = telemetry?.link?.connected === true;
@@ -866,9 +866,7 @@ const DroneInterface: React.FC = () => {
                       ))
                     ) : (
                       <div className="text-[11px] text-muted-foreground text-center pt-8">
-                        {cameraMode === "boxes"
-                          ? "Monitoring... No fallen persons detected."
-                          : "Enable ML Boxes to activate fall detection."}
+                        Monitoring... No fallen persons detected.
                       </div>
                     )}
                   </div>

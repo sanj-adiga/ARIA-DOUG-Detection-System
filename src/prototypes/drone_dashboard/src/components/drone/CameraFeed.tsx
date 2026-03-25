@@ -6,7 +6,7 @@ type StateCounts = {
   FALLEN?: number;
 };
 
-const RAW_URL = "http://10.42.0.1:8889/cam";
+const RAW_URL = "http://localhost:8890/demo_boxes";
 const MJPEG_URL = "http://localhost:8890/cam_boxes";
 const DETECTIONS_URL = "http://localhost:8890/detections/";
 const POLL_INTERVAL_MS = 2000;
@@ -40,17 +40,15 @@ const CameraFeed: React.FC<Props> = React.memo(
 );
 
 const RawFeed: React.FC = () => (
-  <iframe
-    title="Camera"
+  <img
     src={RAW_URL}
-    allow="autoplay; fullscreen"
-    sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+    alt="Demo feed"
     style={{
       position: "absolute",
       inset: 0,
       width: "100%",
       height: "100%",
-      border: 0,
+      objectFit: "contain",
       display: "block",
     }}
   />

@@ -1,5 +1,6 @@
 import argparse
 import collections
+import glob
 import json
 import math
 import os
@@ -22,13 +23,28 @@ raw_lock = threading.Lock()
 boxes_lock = threading.Lock()
 running = True
 
+# Demo-video buffers (pre-recorded MP4 playback through ML)
+latest_demo_raw = None
+latest_demo_boxes = None
+demo_raw_lock = threading.Lock()
+demo_boxes_lock = threading.Lock()
+
 # Latest detection data exposed via /detections
 latest_detections = {}
 detections_lock = threading.Lock()
 
+# Demo detection data exposed via /demo_detections
+latest_demo_detections = {}
+demo_detections_lock = threading.Lock()
+
 # how many clients are connected (so we can idle when nobody watches)
-clients = {"raw": 0, "boxes": 0}
+clients = {"raw": 0, "boxes": 0, "demo_boxes": 0}
 clients_lock = threading.Lock()
+
+# Grace period: keep ML pipelines warm for a few seconds after clients disconnect
+# so toggling back is instant instead of waiting for a cold-start frame.
+KEEPALIVE_SECS = 5.0
+_last_disconnect = {"raw": 0.0, "boxes": 0.0, "demo_boxes": 0.0}
 
 def inc_client(k: str):
     with clients_lock:
@@ -37,10 +53,31 @@ def inc_client(k: str):
 def dec_client(k: str):
     with clients_lock:
         clients[k] = max(0, clients[k] - 1)
+        if clients[k] == 0:
+            _last_disconnect[k] = time.time()
 
 def any_clients():
     with clients_lock:
-        return (clients["raw"] + clients["boxes"]) > 0
+        if (clients["raw"] + clients["boxes"]) > 0:
+            return True
+        # keep alive during grace period
+        now = time.time()
+        return (now - _last_disconnect["raw"] < KEEPALIVE_SECS or
+                now - _last_disconnect["boxes"] < KEEPALIVE_SECS)
+
+def any_boxes_clients():
+    """Check if boxes pipeline should be active (clients or grace period)."""
+    with clients_lock:
+        if clients["boxes"] > 0:
+            return True
+        return time.time() - _last_disconnect["boxes"] < KEEPALIVE_SECS
+
+def any_demo_clients():
+    """Check if demo pipeline should be active (clients or grace period)."""
+    with clients_lock:
+        if clients["demo_boxes"] > 0:
+            return True
+        return time.time() - _last_disconnect["demo_boxes"] < KEEPALIVE_SECS
 
 # -------------------------
 # Config defaults (override via CLI)
@@ -64,6 +101,9 @@ HALF = torch.cuda.is_available()
 
 det_model  = None   # person detector  (loaded in main)
 pose_model = None   # pose estimator   (loaded in main)
+
+demo_det_model  = None   # separate instance for demo pipeline
+demo_pose_model = None   # separate instance for demo pipeline
 
 # ── State-machine thresholds ──
 IDLE_VEL_THRESH         = 8.0
@@ -202,8 +242,10 @@ def draw_skeleton(frame, kps_frame, color, conf_thresh=0.3):
             cv2.circle(frame, (cx, cy), 4, (255, 255, 255), 1)
 
 
-def run_pose_on_crop(frame, x1, y1, x2, y2, pad=20):
+def run_pose_on_crop(frame, x1, y1, x2, y2, pad=20, model=None):
     """Return (kps_frame_abs, kps_roi_local) or None."""
+    if model is None:
+        model = pose_model
     h, w = frame.shape[:2]
     cx1 = max(0, x1 - pad)
     cy1 = max(0, y1 - pad)
@@ -213,7 +255,7 @@ def run_pose_on_crop(frame, x1, y1, x2, y2, pad=20):
     if crop.size == 0:
         return None
 
-    results = pose_model.predict(
+    results = model.predict(
         source=crop,
         conf=POSE_CONF,
         imgsz=POSE_IMGSZ,
@@ -301,9 +343,7 @@ def pose_loop():
     frame_i = 0
 
     while running:
-        with clients_lock:
-            boxes_clients = clients["boxes"]
-        if boxes_clients <= 0:
+        if not any_boxes_clients():
             time.sleep(0.05)
             continue
 
@@ -419,10 +459,195 @@ def pose_loop():
             })
 
 
+# -------------------------
+# Demo-video capture + processing loops
+# -------------------------
+_DEMO_VIDEOS_DIR = os.environ.get("DEMO_VIDEOS_DIR", "")
+
+
+def _list_demo_videos() -> list:
+    """Return sorted list of .mp4 files in the demo-videos directory."""
+    if not _DEMO_VIDEOS_DIR or not os.path.isdir(_DEMO_VIDEOS_DIR):
+        return []
+    vids = sorted(glob.glob(os.path.join(_DEMO_VIDEOS_DIR, "*.mov")))
+    return vids
+
+
+def demo_capture_loop():
+    """Cycle through all .mov files in demo-videos/, looping forever."""
+    global latest_demo_raw, running
+
+    while running:
+        videos = _list_demo_videos()
+        if not videos:
+            print("[demo] No .mov files found in", _DEMO_VIDEOS_DIR)
+            time.sleep(2.0)
+            continue
+
+        for video_path in videos:
+            if not running:
+                break
+            print(f"[demo] Playing: {os.path.basename(video_path)}")
+            cap = cv2.VideoCapture(video_path)
+            if not cap.isOpened():
+                print(f"[demo] ERROR: Cannot open {video_path}")
+                continue
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            frame_delay = 1.0 / fps
+
+            while running and cap.isOpened():
+                # Pause playback when nobody is watching
+                with clients_lock:
+                    watching = clients["demo_boxes"] > 0
+                if not watching:
+                    time.sleep(0.1)
+                    continue
+
+                ok, frame = cap.read()
+                if not ok:
+                    break
+
+                frame = maybe_resize(frame, MAX_SIDE)
+                with demo_raw_lock:
+                    latest_demo_raw = frame
+
+                time.sleep(frame_delay)
+
+            cap.release()
+
+
+def demo_pose_loop():
+    """Run ML on demo video frames (same pipeline as live pose_loop)."""
+    global latest_demo_boxes, running
+
+    track_states: dict = {}
+    kp_cache: dict = {}
+    frame_i = 0
+
+    while running:
+        if not any_demo_clients():
+            time.sleep(0.05)
+            continue
+
+        with demo_raw_lock:
+            frame = None if latest_demo_raw is None else latest_demo_raw.copy()
+
+        if frame is None:
+            time.sleep(0.02)
+            continue
+
+        frame_i += 1
+
+        try:
+            det_results = demo_det_model.track(
+                source=frame,
+                conf=DET_CONF,
+                iou=DET_IOU,
+                imgsz=DET_IMGSZ,
+                device=DEVICE,
+                half=HALF,
+                persist=True,
+                tracker="bytetrack.yaml",
+                verbose=False,
+            )
+        except Exception as e:
+            print("Demo detection error:", e)
+            continue
+
+        annotated = frame.copy()
+        r = det_results[0]
+        people_count = 0
+        state_counts = collections.Counter()
+
+        if r.boxes is not None and len(r.boxes) > 0:
+            boxes = r.boxes.xyxy.cpu().numpy()
+            confs = r.boxes.conf.cpu().numpy()
+            ids = (r.boxes.id.cpu().numpy().astype(int)
+                   if r.boxes.id is not None
+                   else [None] * len(boxes))
+            people_count = len(boxes)
+
+            for (x1, y1, x2, y2), det_c, tid in zip(boxes, confs, ids):
+                x1, y1, x2, y2 = map(int, (x1, y1, x2, y2))
+                bbox_w = x2 - x1
+                bbox_h = y2 - y1
+
+                if tid is None:
+                    continue
+
+                if tid not in track_states:
+                    track_states[tid] = TrackState()
+
+                state = track_states[tid]
+
+                if frame_i % POSE_EVERY == 0:
+                    result = run_pose_on_crop(frame, x1, y1, x2, y2, model=demo_pose_model)
+                    if result is not None:
+                        kps_frame, kps_local = result
+                        kp_cache[tid] = kps_frame
+                        state.update(kps_local, bbox_w, bbox_h)
+
+                label = state.label
+                state_counts[label] += 1
+                color = LABEL_COLORS[label]
+                t_color = track_color(tid)
+
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), t_color, 2)
+
+                if tid in kp_cache:
+                    draw_skeleton(annotated, kp_cache[tid], color)
+
+                banner = f"ID:{tid}  {label}  {det_c:.2f}"
+                (tw, th), _ = cv2.getTextSize(banner, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                by = max(y1 - 5, th + 5)
+                cv2.rectangle(annotated,
+                              (x1, by - th - 4), (x1 + tw + 4, by + 2),
+                              color, -1)
+                cv2.putText(annotated, banner, (x1 + 2, by - 2),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+
+        hud_lines = [
+            f"People : {people_count}",
+            f"Idle   : {state_counts['IDLE']}",
+            f"Fallen : {state_counts['FALLEN']}",
+        ]
+        for i, line in enumerate(hud_lines):
+            cv2.putText(annotated, line, (10, 22 + i * 18),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
+
+        with demo_boxes_lock:
+            latest_demo_boxes = annotated
+
+        persons = []
+        if r.boxes is not None and len(r.boxes) > 0:
+            for (x1, y1, x2, y2), det_c, tid in zip(boxes, confs, ids):
+                if tid is None:
+                    continue
+                st = track_states.get(tid)
+                persons.append({
+                    "id": int(tid),
+                    "label": st.label if st else "ACTIVE",
+                    "confidence": round(float(det_c), 3),
+                })
+        with demo_detections_lock:
+            latest_demo_detections.update({
+                "persons": persons,
+                "counts": dict(state_counts),
+                "total": people_count,
+                "timestamp": time.time(),
+            })
+
+
 def get_frame(which: str):
     if which == "raw":
         with raw_lock:
             return None if latest_raw is None else latest_raw.copy()
+    elif which == "demo_boxes":
+        with demo_boxes_lock:
+            return None if latest_demo_boxes is None else latest_demo_boxes.copy()
+    elif which == "demo_raw":
+        with demo_raw_lock:
+            return None if latest_demo_raw is None else latest_demo_raw.copy()
     else:
         with boxes_lock:
             return None if latest_boxes is None else latest_boxes.copy()
@@ -447,6 +672,8 @@ def mjpeg_stream(which: str):
             # if boxes not ready yet, fall back to raw so it doesn't look frozen
             if frame is None and which == "boxes":
                 frame = get_frame("raw")
+            if frame is None and which == "demo_boxes":
+                frame = get_frame("demo_raw")
 
             if frame is None:
                 time.sleep(0.01)
@@ -481,12 +708,44 @@ def cam_boxes():
                     mimetype="multipart/x-mixed-replace; boundary=frame")
 
 
+@app.route("/demo_boxes")
+@app.route("/demo_boxes/")
+def demo_boxes():
+    return Response(mjpeg_stream("demo_boxes"),
+                    mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.route("/snapshot")
+@app.route("/snapshot/")
+def snapshot():
+    """Return a single JPEG frame from the live webcam feed."""
+    frame = get_frame("raw")
+    if frame is None:
+        return Response("No frame available", status=503)
+    ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
+    if not ok:
+        return Response("Encode failed", status=500)
+    return Response(jpg.tobytes(), mimetype="image/jpeg")
+
 
 @app.route("/detections")
 @app.route("/detections/")
 def detections():
     with detections_lock:
         data = dict(latest_detections)
+    resp = Response(
+        json.dumps(data),
+        mimetype="application/json",
+    )
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
+
+
+@app.route("/demo_detections")
+@app.route("/demo_detections/")
+def demo_detections():
+    with demo_detections_lock:
+        data = dict(latest_demo_detections)
     resp = Response(
         json.dumps(data),
         mimetype="application/json",
@@ -523,6 +782,7 @@ def cam_boxes_page():
 def main():
     global DET_CONF, DET_IOU, DET_IMGSZ, POSE_CONF, POSE_IMGSZ, POSE_EVERY
     global MAX_SIDE, JPEG_QUALITY, STREAM_FPS, det_model, pose_model
+    global demo_det_model, demo_pose_model
 
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
     _DEFAULT_DET = os.path.abspath(os.path.join(_SCRIPT_DIR, "../../distress_detection_model/best-4.pt"))
@@ -565,6 +825,15 @@ def main():
     # start threads
     threading.Thread(target=capture_loop, args=(args.source,), daemon=True).start()
     threading.Thread(target=pose_loop, daemon=True).start()
+
+    if _DEMO_VIDEOS_DIR:
+        print(f"Demo videos dir         : {_DEMO_VIDEOS_DIR}")
+        print(f"Loading demo det model  : {args.det_model}")
+        demo_det_model = YOLO(args.det_model)
+        print(f"Loading demo pose model : {args.pose_model}")
+        demo_pose_model = YOLO(args.pose_model)
+        threading.Thread(target=demo_capture_loop, daemon=True).start()
+        threading.Thread(target=demo_pose_loop, daemon=True).start()
 
     app.run(host="0.0.0.0", port=args.port, threaded=True)
 

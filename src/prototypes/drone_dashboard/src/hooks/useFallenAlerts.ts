@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-const DETECTIONS_URL = "http://localhost:8890/detections/";
+const LIVE_DETECTIONS_URL = "http://localhost:8890/detections/";
+const DEMO_DETECTIONS_URL = "http://localhost:8890/demo_detections/";
 const FALLEN_DURATION_MS = 3000;
 const POLL_INTERVAL_MS = 2000;
 
@@ -15,7 +16,8 @@ export interface FallenAlert {
   dismissedAt?: Date;
 }
 
-export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: number; longitude: number }) {
+export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: number; longitude: number }, mode: "boxes" | "raw" = "boxes") {
+  const detectionsUrl = mode === "boxes" ? LIVE_DETECTIONS_URL : DEMO_DETECTIONS_URL;
   const [alerts, setAlerts] = useState<FallenAlert[]>([
     {
       id: "test-alert-1",
@@ -69,7 +71,7 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
 
     const tick = async () => {
       try {
-        const res = await fetch(DETECTIONS_URL, { cache: "no-store" });
+        const res = await fetch(detectionsUrl, { cache: "no-store" });
         if (!res.ok || !alive) return;
         const data = await res.json();
 
@@ -124,7 +126,7 @@ export function useFallenAlerts(enabled: boolean, currentPosition?: { latitude: 
       alive = false;
       clearInterval(interval);
     };
-  }, [enabled, currentPosition]);
+  }, [enabled, currentPosition, detectionsUrl]);
 
   return { alerts, clearAlerts, dismissAlert, toggleAlert };
 }

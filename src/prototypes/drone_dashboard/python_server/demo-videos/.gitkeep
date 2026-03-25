@@ -1,0 +1,2 @@
+Place .mov video files in this folder.
+They will be played sequentially in a loop when the ML toggle is OFF (webcam demo mode).

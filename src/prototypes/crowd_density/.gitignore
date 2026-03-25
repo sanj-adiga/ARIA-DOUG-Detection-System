@@ -2,3 +2,36 @@ VisDrone2020-CC/
 *.mp4
 src/csrnet_heatmaps/*.png
 outputs/video_test
+data/
+extra_heatmaps/
+outputs/*
+src/ui/
+
+# Ignore Python cache and virtual environment files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv
+env/
+venv/
+
+# Ignore Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Ignore Mac system files
+.DS_Store
+
+# Ignore log files
+*.log
+
+# Ignore model checkpoints and weights
+*.pth
+*.h5
+
+# Ignore temporary files
+*.tmp
+*.swp
+*.bak
+
