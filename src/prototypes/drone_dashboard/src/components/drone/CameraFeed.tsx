@@ -6,9 +6,14 @@ type StateCounts = {
   FALLEN?: number;
 };
 
-const RAW_URL = "http://10.42.0.1:8889/cam";
-const MJPEG_URL = "http://localhost:8890/cam_boxes/";
-const DETECTIONS_URL = "http://localhost:8890/detections/";
+const STREAM_HOST = import.meta.env.VITE_STREAM_HOST ?? window.location.hostname;
+const STREAM_PORT = import.meta.env.VITE_STREAM_PORT ?? "8890";
+const STREAM_BASE = `http://${STREAM_HOST}:${STREAM_PORT}`;
+
+// Raw + annotated are served by the same stream server.
+const RAW_URL = `${STREAM_BASE}/cam/`;
+const MJPEG_URL = `${STREAM_BASE}/cam_boxes/`;
+const DETECTIONS_URL = `${STREAM_BASE}/detections/`;
 const POLL_INTERVAL_MS = 2000;
 
 const LABEL_COLOR: Record<string, string> = {
@@ -40,17 +45,15 @@ const CameraFeed: React.FC<Props> = React.memo(
 );
 
 const RawFeed: React.FC = () => (
-  <iframe
-    title="Camera"
+  <img
     src={RAW_URL}
-    allow="autoplay; fullscreen"
-    sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+    alt="Raw camera feed"
     style={{
       position: "absolute",
       inset: 0,
       width: "100%",
       height: "100%",
-      border: 0,
+      objectFit: "contain",
       display: "block",
     }}
   />

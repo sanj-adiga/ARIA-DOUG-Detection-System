@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-const DETECTIONS_URL = "http://localhost:8890/detections/";
+const STREAM_HOST = import.meta.env.VITE_STREAM_HOST ?? window.location.hostname;
+const STREAM_PORT = import.meta.env.VITE_STREAM_PORT ?? "8890";
+const DETECTIONS_URL = `http://${STREAM_HOST}:${STREAM_PORT}/detections/`;
 const FALLEN_DURATION_MS = 3000;
 const POLL_INTERVAL_MS = 2000;
 

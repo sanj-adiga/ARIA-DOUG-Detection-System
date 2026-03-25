@@ -1105,7 +1105,7 @@ _video_processing_status = {
 
 _DENSITY_SRC = os.path.abspath(os.path.join(BASE_DIR, "../../crowd_density/src"))
 _CSRNET_CKPT = os.path.abspath(
-    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_try.pt")
+    os.path.join(BASE_DIR, "../../crowd_density/checkpoints/best_csrnet_decent.pt")
 )
 
 # Directory to store processed video frames (cleared on each new upload AND on startup)
@@ -1192,7 +1192,9 @@ def _process_frame_csrnet(frame_bgr):
     pad_h = (4 - H % 4) % 4
     pad_w = (4 - W % 4) % 4
     if pad_h > 0 or pad_w > 0:
-        padded = cv2.copyMakeBorder(frame_bgr, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+        padded = cv2.copyMakeBorder(
+            frame_bgr, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+        )
     else:
         padded = frame_bgr
 

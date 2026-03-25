@@ -30,87 +30,113 @@ detections_lock = threading.Lock()
 clients = {"raw": 0, "boxes": 0}
 clients_lock = threading.Lock()
 
+
 def inc_client(k: str):
     with clients_lock:
         clients[k] += 1
+
 
 def dec_client(k: str):
     with clients_lock:
         clients[k] = max(0, clients[k] - 1)
 
+
 def any_clients():
     with clients_lock:
         return (clients["raw"] + clients["boxes"]) > 0
 
+
 # -------------------------
 # Config defaults (override via CLI)
 # -------------------------
-DET_CONF   = 0.30
-DET_IOU    = 0.50
-DET_IMGSZ  = 640
+DET_CONF = 0.30
+DET_IOU = 0.50
+DET_IMGSZ = 640
 
-POSE_CONF  = 0.25
+POSE_CONF = 0.25
 POSE_IMGSZ = 256
-POSE_EVERY = 3          # run pose every N detection frames
+POSE_EVERY = 3  # run pose every N detection frames
 
-MAX_SIDE = 960          # downscale input to this max side
-JPEG_QUALITY = 65       # lower = less bandwidth
-STREAM_FPS = 15         # cap MJPEG output fps (15 is smooth enough for a dashboard)
+MAX_SIDE = 960  # downscale input to this max side
+JPEG_QUALITY = 65  # lower = less bandwidth
+STREAM_FPS = 15  # cap MJPEG output fps (15 is smooth enough for a dashboard)
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 if DEVICE.startswith("cuda"):
     torch.backends.cudnn.benchmark = True
 HALF = torch.cuda.is_available()
 
-det_model  = None   # person detector  (loaded in main)
-pose_model = None   # pose estimator   (loaded in main)
+det_model = None  # person detector  (loaded in main)
+pose_model = None  # pose estimator   (loaded in main)
 
 # ── State-machine thresholds ──
-IDLE_VEL_THRESH         = 8.0
-IDLE_CONFIRM_FRAMES     = 20
-ACTIVE_CONFIRM_FRAMES   = 8
-FALL_CONFIRM_FRAMES     = 2        # Fast detection
-RECOVER_FRAMES          = 30
+IDLE_VEL_THRESH = 8.0
+IDLE_CONFIRM_FRAMES = 20
+ACTIVE_CONFIRM_FRAMES = 8
+FALL_CONFIRM_FRAMES = 2  # Fast detection
+RECOVER_FRAMES = 30
 
 # Top-down distress detection: count visible keypoints
 # Lying on back (distress): 10+ keypoints visible
 # Standing upright: 2-8 keypoints visible (just head and shoulders)
-VISIBLE_KEYPOINT_THRESHOLD = 14    # If >= 10 keypoints visible → FALLEN
-KP_CONF_THRESH          = 0.5      # Keypoint confidence threshold
+VISIBLE_KEYPOINT_THRESHOLD = 14  # If >= 10 keypoints visible → FALLEN
+KP_CONF_THRESH = 0.5  # Keypoint confidence threshold
 
 # ── COCO keypoint indices ──
-KP_NOSE       = 0
-KP_L_SHOULDER = 5;  KP_R_SHOULDER = 6
-KP_L_HIP      = 11; KP_R_HIP      = 12
-KP_L_KNEE     = 13; KP_R_KNEE     = 14
-KP_L_ANKLE    = 15; KP_R_ANKLE    = 16
-KP_L_WRIST    = 9;  KP_R_WRIST    = 10
+KP_NOSE = 0
+KP_L_SHOULDER = 5
+KP_R_SHOULDER = 6
+KP_L_HIP = 11
+KP_R_HIP = 12
+KP_L_KNEE = 13
+KP_R_KNEE = 14
+KP_L_ANKLE = 15
+KP_R_ANKLE = 16
+KP_L_WRIST = 9
+KP_R_WRIST = 10
 
 SKELETON = [
     (KP_L_SHOULDER, KP_R_SHOULDER),
     (KP_L_SHOULDER, KP_L_HIP),
     (KP_R_SHOULDER, KP_R_HIP),
-    (KP_L_HIP,      KP_R_HIP),
-    (KP_L_HIP,      KP_L_KNEE),
-    (KP_R_HIP,      KP_R_KNEE),
-    (KP_L_KNEE,     KP_L_ANKLE),
-    (KP_R_KNEE,     KP_R_ANKLE),
+    (KP_L_HIP, KP_R_HIP),
+    (KP_L_HIP, KP_L_KNEE),
+    (KP_R_HIP, KP_R_KNEE),
+    (KP_L_KNEE, KP_L_ANKLE),
+    (KP_R_KNEE, KP_R_ANKLE),
     (KP_L_SHOULDER, KP_L_WRIST),
     (KP_R_SHOULDER, KP_R_WRIST),
 ]
 
 LABEL_COLORS = {
-    "ACTIVE": (0,   220,  50),
-    "IDLE":   (0,   200, 255),
-    "FALLEN": (0,    30, 255),
+    "ACTIVE": (0, 220, 50),
+    "IDLE": (0, 200, 255),
+    "FALLEN": (0, 30, 255),
 }
 
 TRACK_PALETTE = [
-    (255,56,56),(255,157,151),(255,112,31),(255,178,29),(207,210,49),
-    (72,249,10),(146,204,23),(61,219,134),(26,147,52),(0,212,187),
-    (44,153,168),(0,194,255),(52,69,147),(100,115,255),(0,24,236),
-    (132,56,255),(82,0,133),(203,56,255),(255,149,200),(255,55,199),
+    (255, 56, 56),
+    (255, 157, 151),
+    (255, 112, 31),
+    (255, 178, 29),
+    (207, 210, 49),
+    (72, 249, 10),
+    (146, 204, 23),
+    (61, 219, 134),
+    (26, 147, 52),
+    (0, 212, 187),
+    (44, 153, 168),
+    (0, 194, 255),
+    (52, 69, 147),
+    (100, 115, 255),
+    (0, 24, 236),
+    (132, 56, 255),
+    (82, 0, 133),
+    (203, 56, 255),
+    (255, 149, 200),
+    (255, 55, 199),
 ]
+
 
 def track_color(tid):
     return TRACK_PALETTE[int(tid) % len(TRACK_PALETTE)]
@@ -121,14 +147,14 @@ def track_color(tid):
 # -------------------------
 class TrackState:
     def __init__(self):
-        self.label           = "ACTIVE"
-        self.kp_history      = collections.deque(maxlen=6)
-        self.idle_counter    = 0
-        self.active_counter  = 0
-        self.fall_counter    = 0
+        self.label = "ACTIVE"
+        self.kp_history = collections.deque(maxlen=6)
+        self.idle_counter = 0
+        self.active_counter = 0
+        self.fall_counter = 0
         self.recover_counter = 0
-        self.prev_hip_y      = None
-        self.last_kps        = None
+        self.prev_hip_y = None
+        self.last_kps = None
 
     def update(self, kps: np.ndarray, bbox_w: float, bbox_h: float):
         self.last_kps = kps
@@ -168,20 +194,20 @@ class TrackState:
         else:
             if fall_signal:
                 self.fall_counter += 1
-                self.idle_counter  = 0
+                self.idle_counter = 0
                 if self.fall_counter >= FALL_CONFIRM_FRAMES:
                     self.label = "FALLEN"
                     self.fall_counter = 0
             else:
                 self.fall_counter = 0
                 if velocity < IDLE_VEL_THRESH:
-                    self.idle_counter   += 1
-                    self.active_counter  = 0
+                    self.idle_counter += 1
+                    self.active_counter = 0
                     if self.idle_counter >= IDLE_CONFIRM_FRAMES:
                         self.label = "IDLE"
                 else:
                     self.active_counter += 1
-                    self.idle_counter    = 0
+                    self.idle_counter = 0
                     if self.active_counter >= ACTIVE_CONFIRM_FRAMES:
                         self.label = "ACTIVE"
 
@@ -190,7 +216,7 @@ class TrackState:
 # Drawing helpers
 # -------------------------
 def draw_skeleton(frame, kps_frame, color, conf_thresh=0.3):
-    for (a, b) in SKELETON:
+    for a, b in SKELETON:
         if kps_frame[a, 2] > conf_thresh and kps_frame[b, 2] > conf_thresh:
             pt1 = (int(kps_frame[a, 0]), int(kps_frame[a, 1]))
             pt2 = (int(kps_frame[b, 0]), int(kps_frame[b, 1]))
@@ -225,9 +251,9 @@ def run_pose_on_crop(frame, x1, y1, x2, y2, pad=20):
     if r.keypoints is None or len(r.keypoints.data) == 0:
         return None
 
-    kp_data = r.keypoints.data.cpu().numpy()   # (N, 17, 3)
+    kp_data = r.keypoints.data.cpu().numpy()  # (N, 17, 3)
     best_idx = np.argmax([kp_data[i, :, 2].mean() for i in range(len(kp_data))])
-    kps = kp_data[best_idx]                    # (17, 3) ROI-local
+    kps = kp_data[best_idx]  # (17, 3) ROI-local
 
     kps_frame = kps.copy()
     kps_frame[:, 0] += cx1
@@ -273,11 +299,33 @@ def capture_loop(source: str):
     while running:
         ok, frame = cap.read()
         if not ok or frame is None:
-            time.sleep(0.02)
+            # If we're streaming from a file, loop back to the start at EOF.
+            if (not source.isdigit()) and os.path.isfile(source):
+                try:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                except Exception:
+                    pass
+                time.sleep(0.02)
+                continue
+
+            # For RTSP / device sources, try to reopen on read failure.
+            try:
+                cap.release()
+            except Exception:
+                pass
+            time.sleep(0.5)
+            cap = open_capture(source)
+            if not cap.isOpened():
+                print("ERROR: Cannot reopen source:", source)
+                time.sleep(1.0)
             continue
 
         # If nobody is watching, just throw away frames to keep decoder synced
         if not any_clients():
+            # For file sources, throttle to approximately STREAM_FPS so we don't
+            # burn through the file instantly while idle.
+            if (not source.isdigit()) and os.path.isfile(source):
+                time.sleep(1.0 / max(1, int(STREAM_FPS)))
             continue
 
         frame = maybe_resize(frame, MAX_SIDE)
@@ -296,8 +344,8 @@ def pose_loop():
     """
     global latest_boxes, running
 
-    track_states: dict = {}   # tid -> TrackState
-    kp_cache:     dict = {}   # tid -> kps_frame_abs (last good keypoints)
+    track_states: dict = {}  # tid -> TrackState
+    kp_cache: dict = {}  # tid -> kps_frame_abs (last good keypoints)
     frame_i = 0
 
     while running:
@@ -340,9 +388,11 @@ def pose_loop():
         if r.boxes is not None and len(r.boxes) > 0:
             boxes = r.boxes.xyxy.cpu().numpy()
             confs = r.boxes.conf.cpu().numpy()
-            ids   = (r.boxes.id.cpu().numpy().astype(int)
-                     if r.boxes.id is not None
-                     else [None] * len(boxes))
+            ids = (
+                r.boxes.id.cpu().numpy().astype(int)
+                if r.boxes.id is not None
+                else [None] * len(boxes)
+            )
             people_count = len(boxes)
 
             for (x1, y1, x2, y2), det_c, tid in zip(boxes, confs, ids):
@@ -368,7 +418,7 @@ def pose_loop():
 
                 label = state.label
                 state_counts[label] += 1
-                color   = LABEL_COLORS[label]
+                color = LABEL_COLORS[label]
                 t_color = track_color(tid)
 
                 cv2.rectangle(annotated, (x1, y1), (x2, y2), t_color, 2)
@@ -379,11 +429,18 @@ def pose_loop():
                 banner = f"ID:{tid}  {label}  {det_c:.2f}"
                 (tw, th), _ = cv2.getTextSize(banner, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
                 by = max(y1 - 5, th + 5)
-                cv2.rectangle(annotated,
-                              (x1, by - th - 4), (x1 + tw + 4, by + 2),
-                              color, -1)
-                cv2.putText(annotated, banner, (x1 + 2, by - 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+                cv2.rectangle(
+                    annotated, (x1, by - th - 4), (x1 + tw + 4, by + 2), color, -1
+                )
+                cv2.putText(
+                    annotated,
+                    banner,
+                    (x1 + 2, by - 2),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    (0, 0, 0),
+                    1,
+                )
 
         # HUD overlay
         hud_lines = [
@@ -392,8 +449,15 @@ def pose_loop():
             f"Fallen : {state_counts['FALLEN']}",
         ]
         for i, line in enumerate(hud_lines):
-            cv2.putText(annotated, line, (10, 22 + i * 18),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
+            cv2.putText(
+                annotated,
+                line,
+                (10, 22 + i * 18),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.4,
+                (0, 0, 0),
+                1,
+            )
 
         with boxes_lock:
             latest_boxes = annotated
@@ -405,18 +469,22 @@ def pose_loop():
                 if tid is None:
                     continue
                 st = track_states.get(tid)
-                persons.append({
-                    "id": int(tid),
-                    "label": st.label if st else "ACTIVE",
-                    "confidence": round(float(det_c), 3),
-                })
+                persons.append(
+                    {
+                        "id": int(tid),
+                        "label": st.label if st else "ACTIVE",
+                        "confidence": round(float(det_c), 3),
+                    }
+                )
         with detections_lock:
-            latest_detections.update({
-                "persons": persons,
-                "counts": dict(state_counts),
-                "total": people_count,
-                "timestamp": time.time(),
-            })
+            latest_detections.update(
+                {
+                    "persons": persons,
+                    "counts": dict(state_counts),
+                    "total": people_count,
+                    "timestamp": time.time(),
+                }
+            )
 
 
 def get_frame(which: str):
@@ -452,7 +520,9 @@ def mjpeg_stream(which: str):
                 time.sleep(0.01)
                 continue
 
-            ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
+            ok, jpg = cv2.imencode(
+                ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
+            )
             if not ok:
                 continue
 
@@ -470,16 +540,17 @@ def mjpeg_stream(which: str):
 @app.route("/cam")
 @app.route("/cam/")
 def cam_raw():
-    return Response(mjpeg_stream("raw"),
-                    mimetype="multipart/x-mixed-replace; boundary=frame")
+    return Response(
+        mjpeg_stream("raw"), mimetype="multipart/x-mixed-replace; boundary=frame"
+    )
 
 
 @app.route("/cam_boxes")
 @app.route("/cam_boxes/")
 def cam_boxes():
-    return Response(mjpeg_stream("boxes"),
-                    mimetype="multipart/x-mixed-replace; boundary=frame")
-
+    return Response(
+        mjpeg_stream("boxes"), mimetype="multipart/x-mixed-replace; boundary=frame"
+    )
 
 
 @app.route("/detections")
@@ -511,9 +582,11 @@ PAGE = """
 </html>
 """
 
+
 @app.route("/cam_page")
 def cam_page():
     return render_template_string(PAGE, src="/cam")
+
 
 @app.route("/cam_boxes_page")
 def cam_boxes_page():
@@ -525,37 +598,57 @@ def main():
     global MAX_SIDE, JPEG_QUALITY, STREAM_FPS, det_model, pose_model
 
     _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-    _DEFAULT_DET = os.path.abspath(os.path.join(_SCRIPT_DIR, "../../distress_detection_model/best-4.pt"))
+    _DEFAULT_DET = os.path.abspath(
+        os.path.join(_SCRIPT_DIR, "../../distress_detection_model/best-4.pt")
+    )
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source",     default="0",
-                    help="Video source (default: 0 for webcam, or RTSP URL, or video file path)")
-    ap.add_argument("--port",       type=int, default=8890)
-    ap.add_argument("--det-model",  default=_DEFAULT_DET,
-                    help="Person detection weights (e.g. best-4.pt)")
-    ap.add_argument("--pose-model", default="yolo11s-pose.pt",
-                    help="Pose estimation weights (e.g. yolo11s-pose.pt)")
-    ap.add_argument("--det-conf",   type=float, default=0.30)
-    ap.add_argument("--det-iou",    type=float, default=0.50)
-    ap.add_argument("--det-imgsz",  type=int,   default=640)
-    ap.add_argument("--pose-conf",  type=float, default=0.25)
-    ap.add_argument("--pose-imgsz", type=int,   default=256)
-    ap.add_argument("--pose-every", type=int,   default=3,
-                    help="Run pose every N detection frames (increase on CPU)")
-    ap.add_argument("--max_side",   type=int,   default=960)
-    ap.add_argument("--jpeg",       type=int,   default=70)
-    ap.add_argument("--fps",        type=int,   default=15)
+    _DEFAULT_MP4 = os.path.join(_SCRIPT_DIR, "input_1080p.mp4")
+    _DEFAULT_SOURCE = _DEFAULT_MP4 if os.path.isfile(_DEFAULT_MP4) else "0"
+    ap.add_argument(
+        "--source",
+        default=_DEFAULT_SOURCE,
+        help=(
+            "Video source (default: input_1080p.mp4 if present, else 0 for webcam). "
+            "Accepts webcam index, RTSP URL, or video file path."
+        ),
+    )
+    ap.add_argument("--port", type=int, default=8890)
+    ap.add_argument(
+        "--det-model",
+        default=_DEFAULT_DET,
+        help="Person detection weights (e.g. best-4.pt)",
+    )
+    ap.add_argument(
+        "--pose-model",
+        default="yolo11s-pose.pt",
+        help="Pose estimation weights (e.g. yolo11s-pose.pt)",
+    )
+    ap.add_argument("--det-conf", type=float, default=0.30)
+    ap.add_argument("--det-iou", type=float, default=0.50)
+    ap.add_argument("--det-imgsz", type=int, default=640)
+    ap.add_argument("--pose-conf", type=float, default=0.25)
+    ap.add_argument("--pose-imgsz", type=int, default=256)
+    ap.add_argument(
+        "--pose-every",
+        type=int,
+        default=3,
+        help="Run pose every N detection frames (increase on CPU)",
+    )
+    ap.add_argument("--max_side", type=int, default=960)
+    ap.add_argument("--jpeg", type=int, default=70)
+    ap.add_argument("--fps", type=int, default=15)
     args = ap.parse_args()
 
-    DET_CONF   = args.det_conf
-    DET_IOU    = args.det_iou
-    DET_IMGSZ  = args.det_imgsz
-    POSE_CONF  = args.pose_conf
+    DET_CONF = args.det_conf
+    DET_IOU = args.det_iou
+    DET_IMGSZ = args.det_imgsz
+    POSE_CONF = args.pose_conf
     POSE_IMGSZ = args.pose_imgsz
     POSE_EVERY = args.pose_every
-    MAX_SIDE   = args.max_side
+    MAX_SIDE = args.max_side
     JPEG_QUALITY = args.jpeg
-    STREAM_FPS   = args.fps
+    STREAM_FPS = args.fps
 
     print(f"Loading detection model : {args.det_model}")
     det_model = YOLO(args.det_model)
